@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-SOC モック (v0.6.1)</title>
+<!--
+  AI-SOC フロントのモック v0.6.1（HOST の選択でホストを絞る: 点・候補数・ドーナツ・凡例がそのホストの分に）。v0.6.0: （候補パネル: 点をクリックすると、なぜその lane か（下限の理由・独立クラス・ソースごとの根拠・JEV の lane・次に調べる・シグナル）を GET /candidate で出す）。v0.5.2:時間軸の外の候補は点に出さず、件数と注記だけ）。v0.5.1:候補の点をクリックすると、そのプロセスの動き（kind 別の件数）へ。日次トリアージの無い日は、中央に「まだありません」。ナビの候補数・上のピルも実データに。v0.5.0:効果: リプレイの光の帯で候補が順に点く、緊急の候補の波紋、数字の数え上げ。2D canvas のみ、prefers-reduced-motion では出さない。v0.4.0:LANES・候補数・波の候補の点を、日次トリアージの結果（GET /lanes）につなぐ。つながらないときは MOCK のまま。v0.3.4:enc の行 → kind 別の件数 → kind を選んで時系列、の順に絞る。v0.3.3:enc の行をクリックすると、その object_id / actor_id で timeline を開く。v0.3.2:エラーを日本語で、秒数を丸め、0 行の説明、結果の表は横スクロール。v0.3.1:切れた結果は「一部のみ」と数字に + を付ける。日付を変えると全部取り直し、前の日の値を残さない）。
+  - 同じフォルダの snapshot.js があれば、最初の表示を実データで描く（無ければ見た目用の値）。
+  - 右上の「型」ボタンは、薄いサーバー（server.py）に「型の名前 + パラメータ」を送る。SPL は送らない。
+    サーバーが無ければボタンは使えず、スナップショット表示のまま。サーバーの場所は ?api=http://127.0.0.1:8789（既定）。
+  - 実測: 時間・ホスト別の process_create、kind 別件数、-enc の行、Run キー書き込み。
+    MOCK のまま: レーン内訳、粒の色（レーン）。triage の出力につなぐまでは作り物。
+  - このページは Splunk にも MCP にも直接つながない。認証値はサーバー（VPS）だけが持つ。
+-->
+<style>
+  :root{
+    --bg:#070b14; --panel:#0c1220; --line:#18223a; --text:#cfd8ea; --dim:#7d8aa6;
+    --cyan:#22d3ee; --purple:#a855f7; --pink:#f472b6; --gray:#6b7894; --green:#34d399;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:13px/1.4 "Segoe UI","Yu Gothic UI","Meiryo",system-ui,sans-serif}
+  .app{display:grid;grid-template-columns:200px 1fr 340px;grid-template-rows:56px 1fr;height:100vh;min-height:720px}
+  header{grid-column:1/4;display:flex;align-items:center;gap:18px;padding:0 18px;border-bottom:1px solid var(--line);background:#080d19}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.08em}
+  .logo i{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--cyan),var(--purple))}
+  .logo small{display:block;font-weight:400;color:var(--dim);letter-spacing:.14em;font-size:10px}
+  .pill{display:flex;align-items:center;gap:8px;padding:5px 12px;border:1px solid var(--line);border-radius:8px;color:var(--dim);letter-spacing:.06em}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+  .dot.off{background:#6b7894;box-shadow:none}
+  .grow{flex:1}
+  .mock{color:#fbbf24;border-color:#5b4510;background:#1d1606}
+  nav{border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:4px;background:#080d19}
+  nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:var(--dim);letter-spacing:.06em;cursor:default}
+  nav a.on{background:#0e1730;color:var(--text);box-shadow:inset 3px 0 var(--cyan)}
+  nav a b{margin-left:auto;background:#7a1f5c;color:#ffd7ef;border-radius:10px;padding:1px 8px;font-size:11px}
+  nav .sp{flex:1}
+  main{padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-width:0;overflow:auto}
+  aside{border-left:1px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;background:#080d19}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .card h3{margin:0 0 10px;font-size:11px;letter-spacing:.14em;color:var(--dim);font-weight:600;display:flex;align-items:center;gap:8px}
+  .chip{font-size:10px;letter-spacing:.06em;padding:1px 7px;border-radius:9px;border:1px solid}
+  .chip.real{color:#6ee7b7;border-color:#14532d;background:#06180f}
+  .chip.fake{color:#fbbf24;border-color:#5b4510;background:#1d1606}
+  .stream{position:relative;flex:1;min-height:300px}
+  .stream h2{margin:0;font-size:13px;letter-spacing:.12em;font-weight:600}
+  .stream h2 span{color:var(--dim);font-weight:400}
+  canvas#wave{position:absolute;left:0;right:0;top:34px;bottom:0;width:100%;height:calc(100% - 34px)}
+  .tip{position:absolute;pointer-events:none;padding:8px 10px;border:1px solid #5b2145;border-radius:8px;background:#1a0b14ee;color:#ffd7ef;font-size:12px;display:none;white-space:pre;max-width:520px;overflow:hidden}
+  .filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .f{padding:6px 11px;border:1px solid var(--line);border-radius:7px;background:#0a1020;color:var(--text);cursor:pointer;user-select:none}
+  .f.off{opacity:.38}
+  .f i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px}
+  .row{display:flex;justify-content:space-between;padding:5px 0;color:var(--dim)}
+  .row b{color:var(--text);font-weight:600}
+  .bar{display:flex;align-items:center;gap:10px;padding:4px 0}
+  .bar span{width:128px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .bar em{font-style:normal;margin-left:auto;width:64px;text-align:right}
+  .bar div{flex:1;height:5px;border-radius:3px;background:#121a2e;overflow:hidden}
+  .bar div i{display:block;height:100%;background:var(--cyan)}
+  .lanes{display:flex;gap:14px;align-items:center}
+  .legend div{display:flex;align-items:center;gap:8px;padding:3px 0;color:var(--dim)} .legend i{width:9px;height:9px;border-radius:50%}
+  table{width:100%;border-collapse:collapse;font-size:11.5px}
+  td,th{padding:5px 6px 5px 0;border-top:1px solid var(--line);vertical-align:top;word-break:break-all;text-align:left}
+  th{color:var(--dim);font-weight:600;border-top:0}
+  #runtab td:first-child{color:var(--pink);width:84px}
+  td small{color:var(--dim)}
+  #cand .hd{display:flex;align-items:center;gap:8px;margin-bottom:4px} #cand .lane{padding:2px 8px;border-radius:6px;font-weight:700;font-size:11px;letter-spacing:.04em}
+  #cand .lane.escalate_now{background:rgba(244,114,182,.18);color:#f9a8d4;border:1px solid rgba(244,114,182,.5)}
+  #cand .lane.enrich_then_review{background:rgba(168,85,247,.18);color:#d8b4fe;border:1px solid rgba(168,85,247,.5)}
+  #cand .lane.batch_review,#cand .lane.suppress_candidate{background:rgba(34,211,238,.14);color:#a5f3fc;border:1px solid rgba(34,211,238,.45)}
+  #cand .k{color:var(--dim);margin-top:8px;font-size:10.5px;letter-spacing:.1em}
+  #cand table td,#cand table th{padding:3px 6px 3px 0;word-break:normal}
+  #cand .tag{display:inline-block;padding:1px 7px;margin:2px 4px 2px 0;border:1px solid var(--line);border-radius:5px;background:#0a1020}
+  #cand .un{color:var(--pink)} #cand .ok{color:var(--dim)}
+  #resbox{overflow-x:auto}
+  #restab tr.follow{cursor:pointer} #restab tr.follow:hover td{background:#16213a}
+  #restab td,#restab th{word-break:normal;white-space:nowrap;padding-right:16px;max-width:360px;overflow:hidden;text-overflow:ellipsis}
+  #tl{width:100%;height:120px;display:block}
+  footer{color:var(--dim);font-size:11px}
+  .btns{display:flex;flex-wrap:wrap;gap:6px}
+  .btn{padding:6px 10px;border:1px solid #1f3a55;border-radius:7px;background:#0a1830;color:var(--text);cursor:pointer;font:inherit}
+  .btn:hover:not(:disabled){border-color:var(--cyan);box-shadow:0 0 10px rgba(34,211,238,.25)}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .btn.go{border-color:#164e63;background:#06303a}
+  .in{background:#0a1020;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font:inherit;width:100%}
+  .status{margin-top:8px;color:var(--dim);font-size:11px;min-height:16px}
+  .status.err{color:#fca5a5}
+  pre.spl{margin:8px 0 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:#080d19;color:#9fb0cf;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:110px;overflow:auto}
+  #resbox{max-height:200px;overflow:auto}
+</style>
+<script src="snapshot.js"></script>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo"><i></i><div>AI-SOC<small>LOG ANALYTICS</small></div></div>
+    <div class="pill"><span class="dot" id="apidot"></span><span id="apistate">SNAPSHOT</span> · 読み取り専用 · <span id="ev">46,894</span> EVENTS</div>
+    <div class="pill mock" id="mockpill">MOCK — 数字は実測と作り物が混在（各パネルのチップを見る）</div>
+    <div class="grow"></div>
+    <div class="pill">TIME RANGE &nbsp; <span id="range">2019-09-23 09:00–16:00 (-04:00)</span></div>
+  </header>
+
+  <nav>
+    <a class="on">概要</a><a>検索</a><a>フィルタ</a><a>候補（レーン）<b id="navcand">12</b></a><a>台帳</a><a>基準</a><a>SPL の型</a>
+    <span class="sp"></span><a>データ源</a><a>設定</a>
+  </nav>
+
+  <main>
+    <section class="card stream">
+      <h2>EVENT STREAM <span>• ホスト 25 台 × 時間 · process_create</span></h2>
+      <canvas id="wave"></canvas>
+      <div class="tip" id="tip"></div>
+    </section>
+
+    <div class="filters" id="filters">
+      <span style="color:var(--dim);letter-spacing:.1em">FILTERS</span>
+      <span class="f" data-lane="escalate_now"><i style="background:var(--pink)"></i>lane:escalate_now</span>
+      <span class="f" data-lane="enrich_then_review"><i style="background:var(--purple)"></i>lane:enrich_then_review</span>
+      <span class="f" data-lane="batch_review"><i style="background:var(--cyan)"></i>lane:batch_review</span>
+      <span style="color:var(--dim)">HOST</span>
+      <select class="in" id="hostsel" style="width:auto;padding:3px 6px" disabled title="候補のあるホストだけに絞る"></select>
+      <span style="color:var(--dim)">HIGHLIGHT</span>
+      <span class="f" data-hl="1"><i style="background:var(--pink)"></i>powershell -enc / Run キー</span>
+      <span class="f" id="replay" title="時間軸をなぞって、候補が順に点く"><i style="background:var(--cyan)"></i>▶ リプレイ</span>
+    </div>
+
+    <section class="card">
+      <h3>TIMELINE • 時間別の process_create <span class="chip real" id="chip-tl">実測</span></h3>
+      <canvas id="tl"></canvas>
+    </section>
+
+    <section class="card" id="rescard" style="display:none">
+      <h3>RESULT • <span id="restitle"></span></h3>
+      <div id="resbox"><table id="restab"></table></div>
+    </section>
+    <footer id="foot">このモックは Splunk に直接つながない。検索は薄いサーバー（型の許可リスト付き）に頼む。</footer>
+  </main>
+
+  <aside>
+    <section class="card">
+      <h3>SEARCH • 型 <span class="chip fake" id="chip-api">サーバー未接続</span></h3>
+      <div class="row" style="padding-top:0">DAY
+        <select class="in" id="day" style="width:auto" disabled><option>2019-09-23</option><option>2019-09-25</option><option>2019-09-19</option></select></div>
+      <div class="btns" id="typebtns">
+        <button class="btn go" data-t="host_hour" disabled>時間 × ホスト</button>
+        <button class="btn go" data-t="kinds" disabled>kind 別</button>
+        <button class="btn go" data-t="runkeys" disabled>Run キー</button>
+        <button class="btn go" data-t="enc" disabled>powershell -enc</button>
+        <button class="btn" data-t="*" disabled>ぜんぶ更新</button>
+      </div>
+      <div class="row" style="padding-top:10px">
+        <input class="in" id="actor" placeholder="actor_id（プロセスの前後を追う）"><button class="btn" id="tlbtn" disabled style="margin-left:6px">追う</button></div>
+      <div class="status" id="status">サーバーに繋がるとボタンが使えます（今はスナップショット表示）。</div>
+      <details style="margin-top:6px"><summary style="cursor:pointer;color:var(--dim)">実行する SPL を見る</summary><pre class="spl" id="spl">（型を選ぶと出ます）</pre></details>
+    </section>
+
+    <section class="card" id="candcard">
+      <h3>CANDIDATE <span class="chip fake" id="chip-cand">未選択</span></h3>
+      <div id="cand" style="font-size:12px;line-height:1.55">
+        <div style="color:var(--dim)">波の上の大きな点をクリックすると、その候補が「なぜこの lane か」が出ます。（サーバーにつながっているとき）</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>EVENT STATS <span class="chip real" id="chip-stats">実測</span></h3>
+      <div class="row">TOTAL (process_create) <b id="st-total">46,894</b></div>
+      <div class="row">UNIQUE HOSTS <b id="st-hosts">25</b></div>
+      <div class="row"><span id="candlabel">CANDIDATES / HOST-DAY（設定値）</span><b style="color:var(--purple)" id="st-cand">12</b></div>
+      <div class="row">RUN キー書き込み <b style="color:var(--pink)" id="st-run">2</b></div>
+    </section>
+
+    <section class="card">
+      <h3>LANES <span class="chip fake" id="chip-lanes">MOCK</span></h3>
+      <div class="lanes">
+        <svg width="104" height="104" viewBox="0 0 42 42"><g fill="none" stroke-width="6" transform="rotate(-90 21 21)">
+          <circle r="15.9" cx="21" cy="21" stroke="#1a2440"/>
+          <circle id="ln-escalate_now" r="15.9" cx="21" cy="21" stroke="var(--pink)"  stroke-dasharray="8 92"  stroke-dashoffset="0"/>
+          <circle id="ln-enrich_then_review" r="15.9" cx="21" cy="21" stroke="var(--purple)" stroke-dasharray="25 75" stroke-dashoffset="-8"/>
+          <circle id="ln-batch_review" r="15.9" cx="21" cy="21" stroke="var(--cyan)"   stroke-dasharray="67 33" stroke-dashoffset="-33"/></g></svg>
+        <div class="legend" id="lanelegend">
+          <div><i style="background:var(--pink)"></i>escalate_now&nbsp; 1 / 12</div>
+          <div><i style="background:var(--purple)"></i>enrich_then_review&nbsp; 3 / 12</div>
+          <div><i style="background:var(--cyan)"></i>batch_review&nbsp; 8 / 12</div>
+        </div>
+      </div>
+      <div style="color:var(--dim);margin-top:6px;font-size:11px" id="lanenote">見た目用の値。サーバーにつなぐと、その日の日次トリアージの結果になる。</div>
+    </section>
+
+    <section class="card">
+      <h3>TOP KINDS <span class="chip fake" id="chip-kinds">MOCK</span></h3>
+      <div id="kinds">
+        <div class="bar"><span>process_create</span><div><i style="width:100%"></i></div><em>100%</em></div>
+        <div class="bar"><span>net_flow</span><div><i style="width:71%"></i></div><em>71%</em></div>
+        <div class="bar"><span>registry</span><div><i style="width:38%"></i></div><em>38%</em></div>
+        <div class="bar"><span>module_load_nonsystem</span><div><i style="width:22%"></i></div><em>22%</em></div>
+        <div class="bar"><span>remote_thread</span><div><i style="width:6%"></i></div><em>6%</em></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>永続化の疑い（Run キー） <span class="chip real" id="chip-run">実測</span></h3>
+      <table id="runtab">
+        <tr><td>lsass.exe</td><td>…\CurrentVersion\Run\RTqWaEHv<br><small>1 件 / 1 ホスト</small></td></tr>
+        <tr><td>powershell.exe</td><td>…\CurrentVersion\Run\Updater<br><small>1 件 / 1 ホスト</small></td></tr>
+      </table>
+      <div style="color:var(--dim);margin-top:6px;font-size:11px" id="runnote">どのホスト・日かは、まだ取っていない。</div>
+    </section>
+  </aside>
+</div>
+
+<script>
+"use strict";
+const X0=9, X1=16;                       // 軸は 09:00〜16:00
+const API=(new URLSearchParams(location.search).get("api")||"http://127.0.0.1:8789").replace(/\/$/,"");
+const el=id=>document.getElementById(id);
+const tOf=ts=>+ts.slice(11,13)+ +ts.slice(14,16)/60+ +ts.slice(17,19)/3600;
+// 見た目用の既定値（snapshot.js もサーバーも無いとき）
+let DAY="2019-09-23";
+let HOURLY=[[9,5789],[10,6469],[11,6695],[12,5921],[13,6386],[14,6299],[15,4869]];
+let CELLS=null, HOSTS=null, TOTAL=46894, NHOSTS=25;
+let ENCM=[{t:11+23.9/60,label:"SysClient0201  11:23:55  powershell -enc",tip:"powershell -noP -sta -w 1 -enc …\n親: cmd.exe · pid 5452"}];
+let RUNM=[], MARKS=ENCM.slice();
+const state={lanes:{escalate_now:true,enrich_then_review:true,batch_review:true}, hl:true};
+const C={cyan:[34,211,238],purple:[168,85,247],pink:[244,114,182]};
+const PART="一部のみ（上限で切れ）";
+const setChip=(id,txt,partial)=>{const c=el(id);c.className="chip "+(partial?"fake":"real");c.textContent=partial&&txt!=="更新中…"&&txt!=="更新できず（古い値）"?PART:txt};
+const recompute=()=>{MARKS=ENCM.concat(RUNM)};
+
+// ---- データを画面に当てはめる関数（スナップショットも、サーバーの結果も、ここを通る。ログ由来の文字は textContent だけ）
+function applyHostHour(rows,tag,partial){
+  const sum={},tot={};CELLS=[];TOTAL=0;
+  for(const r of rows){
+    const h=+r.h,c=+r.count;
+    if(h!==23)TOTAL+=c;                  // 23 時は前日の分が混じる
+    if(h>=X0&&h<X1){sum[h]=(sum[h]||0)+c;tot[r.host]=(tot[r.host]||0)+c;CELLS.push({host:r.host,h,c})}
+  }
+  HOURLY=Object.keys(sum).map(h=>[+h,sum[h]]).sort((a,b)=>a[0]-b[0]);
+  HOSTS=Object.keys(tot).sort((a,b)=>tot[b]-tot[a]);
+  NHOSTS=new Set(rows.map(r=>r.host)).size;
+  const plus=partial?"+":"";                       // 切れた結果の数字は「以上」と分かる形で出す
+  countTo(["ev","st-total"],TOTAL,plus);
+  el("st-hosts").textContent=NHOSTS+plus;
+  setChip("chip-stats",tag,partial);setChip("chip-tl",tag,partial);
+  buildParticles();drawTL();
+}
+function applyKinds(rows,tag,partial){
+  if(!rows.length)return;
+  const k=el("kinds");k.textContent="";const mx=+rows[0].count;
+  for(const r of rows.slice(0,6)){
+    const row=document.createElement("div");row.className="bar";
+    const a=document.createElement("span");a.textContent=r.kind;
+    const b=document.createElement("div"),i=document.createElement("i");i.style.width=(100*r.count/mx)+"%";b.appendChild(i);
+    const c=document.createElement("em");c.textContent=(+r.count).toLocaleString();
+    row.append(a,b,c);k.appendChild(row);
+  }
+  setChip("chip-kinds",tag,partial);
+}
+function applyRunKeys(rows,tag,partial){
+  el("st-run").textContent=rows.length;
+  const t=el("runtab");t.textContent="";
+  for(const r of rows){
+    const tr=document.createElement("tr"),a=document.createElement("td"),b=document.createElement("td");
+    a.textContent=r.image_name;
+    b.append("…\\Run\\"+r.reg_key.split("\\").pop());
+    b.appendChild(document.createElement("br"));
+    const sm=document.createElement("small");sm.textContent=r.host+" · "+r.first.slice(0,16).replace("T"," ");b.appendChild(sm);
+    tr.append(a,b);t.appendChild(tr);
+  }
+  el("runnote").textContent="host と最初の書き込み時刻は検索の結果から。";
+  RUNM=rows.filter(r=>r.first.startsWith(DAY)).map(r=>({t:tOf(r.first),
+    label:r.host+"  "+r.first.slice(11,19)+"  Run\\"+r.reg_key.split("\\").pop(),
+    tip:r.image_name+" が Run キーに書き込み\n"+r.reg_key+"\n"+r.host+" · "+r.first.slice(0,19)}));
+  recompute();setChip("chip-run",tag,partial);drawTL();
+}
+function applyEnc(rows){
+  const e=rows.find(r=>/-enc\s/i.test(r.cmd))||rows[0];
+  ENCM=e?[{t:tOf(e.timestamp),label:e.host+"  "+e.timestamp.slice(11,19)+"  powershell -enc",
+           tip:"powershell -noP -sta -w 1 -enc …\n親: "+e.parent_name+" · pid "+e.pid+"\n"+rows.length+" 件（-enc を含む行）"}]:[];
+  recompute();drawTL();
+}
+function showRows(title,rows){
+  el("rescard").style.display="";el("restitle").textContent=title+" · "+rows.length+" 行";
+  const t=el("restab");t.textContent="";
+  if(!rows.length){const tr=document.createElement("tr"),td=document.createElement("td");td.textContent="該当する行がありません";td.style.color="var(--dim)";tr.appendChild(td);t.appendChild(tr);return}
+  const cols=Object.keys(rows[0]),hd=document.createElement("tr");
+  for(const c of cols){const th=document.createElement("th");th.textContent=c;hd.appendChild(th)}
+  t.appendChild(hd);
+  const canFollow=cols.includes("object_id");     // enc の行: object_id=このプロセスの動き / actor_id=親側の動き
+  for(const r of rows.slice(0,40)){const tr=document.createElement("tr");
+    if(canFollow&&TYPES){tr.className="follow";tr.title="object_id のセルをクリック: このプロセスの動き ／ actor_id のセル: 親側の動き";
+      tr.addEventListener("click",e=>{const i=e.target.cellIndex;if(i==null||el("tlbtn").disabled)return;
+        const v=cols[i]==="actor_id"?r.actor_id:r.object_id;el("actor").value=v;guarded(()=>doType("timeline_kinds",{actor_id:v}))})}
+    if(cols.includes("count")&&cols.includes("kind")&&cols.includes("action")&&TYPES){   // timeline_kinds の行: その kind だけの時系列
+      tr.className="follow";tr.title="クリック: この kind だけの時系列を出す";
+      tr.addEventListener("click",()=>{const a=el("actor").value.trim();if(!el("tlbtn").disabled)guarded(()=>doType("timeline_kind",{actor_id:a,kind:r.kind}))})}
+    for(const c of cols){const td=document.createElement("td");td.textContent=r[c]==null?"":String(r[c]);td.title=td.textContent;tr.appendChild(td)}t.appendChild(tr)}
+}
+
+// ---- 起動時: snapshot.js があれば当てはめる
+function loadSnapshot(){
+const S=window.SNAPSHOT||null;
+if(S){
+  if(S.hostHour)applyHostHour(S.hostHour,"実測");
+  if(S.kinds){applyKinds(S.kinds,"実測（eval_d1 全体）")}
+  if(S.runKeys)applyRunKeys(S.runKeys,"実測");
+  if(S.enc)applyEnc(S.enc);
+  el("mockpill").textContent="一部 MOCK（レーン・粒の色）／ 他は実測  snapshot "+S.meta.fetched_at.replace("T"," ").slice(0,16)+" UTC";
+  el("foot").textContent="snapshot.js を読んでいます（取得 "+S.meta.fetched_at+"）。右上の「型」ボタンは、サーバーに繋がると使えます。";
+}
+}
+
+function rng(seed){let s=seed>>>0;return()=>((s=(s*1664525+1013904223)>>>0)/4294967296)}
+function countAt(h){ // 時間の間を線形補間
+  const a=HOURLY; if(!a.length)return 1; if(h<=a[0][0]+.5)return a[0][1]; if(h>=a[a.length-1][0]+.5)return a[a.length-1][1];
+  const f=h-.5; const i=Math.floor(f)-a[0][0]; const t=f-Math.floor(f);
+  return a[i]&&a[i+1]?a[i][1]*(1-t)+a[i+1][1]*t:a[a.length-1][1];
+}
+// ---- 効果（2D canvas のみ。prefers-reduced-motion のときは出さない）
+const RM=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let SW=null;                                          // リプレイ: 時間軸をなぞる光の帯
+const SWEEP_MS=4200;
+const startSweep=()=>{if(!RM)SW={start:performance.now()}};
+const sweepPos=ms=>SW?X0+(ms-SW.start)/SWEEP_MS*(X1-X0):Infinity;
+function countTo(ids,n,suffix){                       // 数字を、前の値から数え上げる
+  suffix=suffix||"";const els=[].concat(ids).map(i=>el(i)),from=+els[0].dataset.n||0;els.forEach(e=>e.dataset.n=n);
+  if(RM||from===n){els.forEach(e=>e.textContent=n.toLocaleString()+suffix);return}
+  const t0=performance.now();
+  const step=now=>{const f=Math.min(1,(now-t0)/700),v=Math.round(from+(n-from)*(1-Math.pow(1-f,3)));
+    els.forEach(e=>{if(+e.dataset.n===n)e.textContent=v.toLocaleString()+suffix});if(f<1)requestAnimationFrame(step)};
+  requestAnimationFrame(step);
+  setTimeout(()=>els.forEach(e=>{if(+e.dataset.n===n)e.textContent=n.toLocaleString()+suffix}),900);   // 裏のタブは rAF が止まるので、最終値は必ず入れる
+}
+// 日次トリアージの候補（GET /lanes）。null = 読めていない（粒の色は MOCK のまま）
+let REALC=null;
+const hash01=s=>{let h=2166136261;for(const ch of s){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)}return ((h>>>0)%1000)/1000};
+const candY=c=>H*.52+(hash01(c.host+":"+c.pid)-.5)*H*.55;
+let HOST="",LASTD=null;                                 // ホストで絞る（"" = 全部）
+const shown=c=>state.lanes[c.lane]&&(!HOST||c.host===HOST);
+function renderLaneCounts(lc){                          // ドーナツ・凡例。lc = lane ごとの件数
+  const order=["escalate_now","enrich_then_review","batch_review"],colr={escalate_now:"pink",enrich_then_review:"purple",batch_review:"cyan",suppress_candidate:"dim"};
+  const total=Object.values(lc).reduce((a,b)=>a+b,0);let off=0;
+  for(const l of order){const f=total?100*(lc[l]||0)/total:0;const c=el("ln-"+l);c.setAttribute("stroke-dasharray",f+" "+(100-f));c.setAttribute("stroke-dashoffset",-off);off+=f}
+  const lg=el("lanelegend");lg.textContent="";
+  for(const l of order.concat(lc.suppress_candidate?["suppress_candidate"]:[])){
+    const dv=document.createElement("div"),i=document.createElement("i");i.style.background="var(--"+colr[l]+")";
+    dv.appendChild(i);dv.appendChild(document.createTextNode(l+"  "+(lc[l]||0)+" / "+total));lg.appendChild(dv)}
+}
+function fillHosts(){                                   // 候補のあるホストを、件数の多い順に
+  const s=el("hostsel"),n={};for(const c of REALC)n[c.host]=(n[c.host]||0)+1;
+  s.textContent="";const o0=document.createElement("option");o0.value="";o0.textContent="全ホスト（"+Object.keys(n).length+"）";s.appendChild(o0);
+  for(const h of Object.keys(n).sort((a,b)=>n[b]-n[a]||(a<b?-1:1))){const o=document.createElement("option");o.value=h;o.textContent=h+"（"+n[h]+"）";s.appendChild(o)}
+  s.disabled=!REALC.length;s.value="";
+}
+function setHost(h){                                    // 絞り込み: 点・件数・ドーナツ・凡例が、そのホストの分になる
+  HOST=h;if(!LASTD)return;
+  const lc={};for(const c of REALC)if(!HOST||c.host===HOST)lc[c.lane]=(lc[c.lane]||0)+1;
+  renderLaneCounts(lc);const total=Object.values(lc).reduce((a,b)=>a+b,0);
+  countTo("st-cand",total,HOST||!LASTD.truncated?"":"+");
+  el("candlabel").textContent=HOST?"CANDIDATES（"+HOST+"）":"CANDIDATES（日次トリアージ "+LASTD.runs.length+" 件の実行）";
+  startSweep();
+}
+function applyLanes(d){
+  const colr={escalate_now:"pink",enrich_then_review:"purple",batch_review:"cyan",suppress_candidate:"dim"};
+  REALC=d.candidates.map(c=>({t:tOf(c.time),lane:c.lane,host:c.host,pid:c.pid,image:c.image_name,parent:c.parent,corr:c.corroboration,time:c.time,oid:c.object_id,id:c.id,run_id:c.run_id}));
+  LASTD=d;HOST="";fillHosts();
+  const lc=d.lane_counts||{}, total=Object.values(lc).reduce((a,b)=>a+b,0);
+  el("navcand").textContent=total+(d.truncated?"+":"");
+  el("mockpill").textContent="候補・LANES は日次トリアージの実結果 ／ 波の粒の縦の位置と LANES 以外の一部は見た目の値  snapshot "+(window.SNAPSHOT?window.SNAPSHOT.meta.fetched_at.replace("T"," ").slice(0,16)+" UTC":"なし");
+  renderLaneCounts(lc);countTo("st-cand",total,d.truncated?"+":"");startSweep();
+  el("candlabel").textContent="CANDIDATES（日次トリアージ "+d.runs.length+" 件の実行）";
+  const outside=REALC.filter(c=>c.t<X0||c.t>X1).length;
+  el("lanenote").textContent=total?d.day+" の日次トリアージ（ホスト "+d.runs.length+" 件の実行）の lane。粒の大きな点が候補、背景の粒はイベント。"+(outside?"（時間軸 09–16 時の外の候補 "+outside+" 件は、点に出ず、件数だけに入る）":""):d.day+" の日次トリアージはまだありません（その日・ホストを実行していない）。";
+  const ch=el("chip-lanes");ch.className="chip "+(total?"real":"fake");ch.textContent=total?"実測":"該当なし";
+}
+function clearLanes(msg){
+  REALC=null;LASTD=null;HOST="";el("hostsel").textContent="";el("hostsel").disabled=true;el("navcand").textContent="12";
+  if(window.SNAPSHOT)el("mockpill").textContent="一部 MOCK（レーン・粒の色）／ 他は実測  snapshot "+window.SNAPSHOT.meta.fetched_at.replace("T"," ").slice(0,16)+" UTC";el("st-cand").textContent="12";el("candlabel").textContent="CANDIDATES / HOST-DAY（設定値）";
+  el("lanenote").textContent=msg||"見た目用の値。";setChip("chip-lanes","MOCK",true);el("chip-lanes").textContent="MOCK";
+}
+async function loadLanes(){
+  try{
+    const r=await fetch(API+"/lanes?day="+encodeURIComponent(DAY));const j=await r.json();
+    if(!r.ok)throw new Error(ERRJA[j.error]?ERRJA[j.error](j.detail):j.error);
+    applyLanes(j);
+  }catch(e){clearLanes("lane を読めません: "+e.message)}
+}
+const laneOf=b=>b<.05?"escalate_now":b<.28?"enrich_then_review":"batch_review";   // 色は MOCK
+const P=[];
+function buildParticles(){
+  P.length=0;const R=rng(7);
+  if(CELLS&&CELLS.length){
+    const tc=CELLS.reduce((a,x)=>a+x.c,0);
+    for(const cell of CELLS){
+      const n=Math.round(2600*cell.c/tc), hi=HOSTS.indexOf(cell.host)/Math.max(1,HOSTS.length-1);
+      for(let i=0;i<n;i++){const band=R();P.push({t:cell.h+R(),band,k:hi*.8+R()*.2,ph:R()*6.28,lane:laneOf(band)})}
+    }
+  }else{
+    for(let i=0;i<2600;i++){const band=R();P.push({t:X0+R()*(X1-X0),band,k:R(),ph:R()*6.28,lane:laneOf(band)})}
+  }
+}
+buildParticles();
+const cv=el("wave"), cx=cv.getContext("2d");
+let W=0,H=0;
+function fit(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;cx.setTransform(d,0,0,d,0,0)}
+addEventListener("resize",()=>{fit();drawTL()});
+const px=t=>40+(t-X0)/(X1-X0)*(W-60);
+function frame(ms){
+  cx.clearRect(0,0,W,H);
+  const mx=Math.max(1,...HOURLY.map(h=>h[1]));
+  cx.fillStyle="#7d8aa6";cx.font="11px system-ui";cx.textAlign="center";
+  for(let h=X0;h<=X1;h++){cx.fillText(String(h).padStart(2,"0")+":00",px(h),H-6)}
+  const base=H*.52, amp=H*.30, T=ms/9000;
+  const pos=sweepPos(ms);
+  if(SW&&pos>X1+.4)SW=null;
+  for(const p of P){
+    if(!REALC&&!state.lanes[p.lane])continue;     // 日次トリアージが読めたら、背景の粒は「ただのイベント」(色は 1 色)
+    const n=countAt(p.t)/mx;
+    const wave=Math.sin(p.t*1.15+T+p.band*3.2)*.55+Math.sin(p.t*2.3-T*1.6+p.ph)*.18;
+    const y=base+wave*amp*n+(p.k-.5)*amp*.55*(1-p.band*.4);
+    const x=px(p.t);
+    const col=REALC?C.cyan:p.lane==="escalate_now"?C.pink:p.lane==="enrich_then_review"?C.purple:C.cyan;
+    const near=SW?Math.max(0,1-Math.abs(p.t-pos)/.45):0;            // 光の帯の近くの粒は明るく大きく
+    cx.fillStyle=`rgba(${col},${Math.min(1,(REALC?.22:.35)+(REALC?.3:.5)*p.k+near*.55).toFixed(2)})`;
+    cx.beginPath();cx.arc(x,y,.9+1.1*p.k+near*1.3,0,6.283);cx.fill();
+  }
+  if(REALC){                                       // 日次トリアージの候補（実データ）: lane の色で大きく
+    for(const c of REALC){
+      if(!shown(c)||c.t<X0||c.t>X1)continue;           // 軸（09–16 時）の外の候補は、波に出せない（件数には入る）
+      if(SW&&c.t>pos)continue;                     // リプレイ中は、光の帯が通ったあとに点く
+      const age=SW?(pos-c.t)/(X1-X0)*SWEEP_MS:1e9;                // 点いてからの ms
+      const pop=age<450?1+1.6*(1-age/450)*(1-age/450):1;           // 点いた瞬間に大きく、すぐ収まる
+      const x=px(c.t),y=candY(c);
+      const col=c.lane==="escalate_now"?C.pink:c.lane==="enrich_then_review"?C.purple:C.cyan;
+      const g=cx.createRadialGradient(x,y,1,x,y,14*pop);g.addColorStop(0,`rgba(${col},.7)`);g.addColorStop(1,`rgba(${col},0)`);
+      cx.fillStyle=g;cx.beginPath();cx.arc(x,y,14*pop,0,6.283);cx.fill();
+      cx.fillStyle=`rgb(${col})`;cx.beginPath();cx.arc(x,y,3.4*pop,0,6.283);cx.fill();
+      if(c.lane==="escalate_now"&&!RM){                            // 緊急の候補は、波紋を出し続ける
+        const ph=((ms/1300)+hash01(c.host+c.pid))%1;
+        cx.strokeStyle=`rgba(${col},${(.65*(1-ph)).toFixed(2)})`;cx.lineWidth=1.4;
+        cx.beginPath();cx.arc(x,y,4+ph*22,0,6.283);cx.stroke();
+      }
+    }
+  }
+  if(REALC&&!REALC.length){                        // 結果の無い日: 空であることを、はっきり出す
+    cx.textAlign="center";cx.fillStyle="rgba(207,216,234,.9)";cx.font="600 15px system-ui";
+    cx.fillText("この日の日次トリアージは、まだありません",W/2,H*.5-6);
+    cx.fillStyle="rgba(125,138,166,.95)";cx.font="12px system-ui";
+    cx.fillText("背景の粒はイベント（process_create）の件数です。候補は 0 件ではなく、未実行です。",W/2,H*.5+16);
+  }
+  if(SW){                                          // 光の帯
+    const bx=px(pos),gr=cx.createLinearGradient(bx-120,0,bx,0);
+    gr.addColorStop(0,"rgba(34,211,238,0)");gr.addColorStop(1,"rgba(34,211,238,.22)");
+    cx.fillStyle=gr;cx.fillRect(bx-120,0,120,H-20);
+    cx.fillStyle="rgba(165,243,252,.9)";cx.fillRect(bx-1,0,2,H-20);
+    cx.fillStyle="#a5f3fc";cx.font="11px system-ui";cx.textAlign="left";
+    const hh=Math.floor(pos),mm=Math.floor((pos-hh)*60);
+    cx.fillText(String(hh).padStart(2,"0")+":"+String(mm).padStart(2,"0"),bx+6,14);
+  }
+  if(state.hl){
+    MARKS.forEach((m,i)=>{
+      const x=px(m.t);
+      cx.strokeStyle="rgba(244,114,182,.7)";cx.setLineDash([4,4]);cx.beginPath();cx.moveTo(x,6);cx.lineTo(x,H-20);cx.stroke();cx.setLineDash([]);
+      const g=cx.createRadialGradient(x,base,2,x,base,34);g.addColorStop(0,"rgba(244,114,182,.55)");g.addColorStop(1,"rgba(244,114,182,0)");
+      cx.fillStyle=g;cx.beginPath();cx.arc(x,base,34,0,6.283);cx.fill();
+      cx.fillStyle="#fff";cx.beginPath();cx.arc(x,base,3,0,6.283);cx.fill();
+      cx.fillStyle="#f9a8d4";cx.textAlign="left";cx.font="12px system-ui";
+      cx.fillText(m.label,x+10,20+16*i);
+    });
+  }
+  requestAnimationFrame(frame);
+}
+// タイムライン（時間別の件数）
+const tl=el("tl"), tx=tl.getContext("2d");
+function drawTL(){
+  const r=tl.getBoundingClientRect(),d=devicePixelRatio||1;tl.width=r.width*d;tl.height=r.height*d;tx.setTransform(d,0,0,d,0,0);
+  const w=r.width,h=r.height,L=44,B=18,bw=(w-L-10)/(X1-X0);
+  const mx=Math.max(2500,Math.ceil(Math.max(0,...HOURLY.map(x=>x[1]))/2500)*2500);
+  tx.strokeStyle="#18223a";tx.fillStyle="#7d8aa6";tx.font="11px system-ui";
+  [0,.25,.5,.75,1].forEach(f=>{const v=Math.round(mx*f),y=h-B-(h-B-8)*f;tx.beginPath();tx.moveTo(L,y);tx.lineTo(w-6,y);tx.stroke();tx.textAlign="right";tx.fillText(v,L-6,y+4)});
+  tx.textAlign="center";
+  for(let i=X0;i<=X1;i++)tx.fillText(String(i).padStart(2,"0"),L+(i-X0)*bw,h-4);
+  HOURLY.forEach(([hr,c])=>{
+    const x=L+(hr-X0)*bw+4,bh=(h-B-8)*c/mx;
+    const g=tx.createLinearGradient(0,h-B-bh,0,h-B);g.addColorStop(0,"rgba(34,211,238,.9)");g.addColorStop(1,"rgba(34,211,238,.15)");
+    tx.fillStyle=g;tx.fillRect(x,h-B-bh,bw-8,bh);
+    tx.fillStyle="#cfd8ea";tx.textAlign="center";tx.fillText(c.toLocaleString(),x+(bw-8)/2,h-B-bh-4);
+  });
+  tx.fillStyle="#f472b6";
+  MARKS.forEach(m=>{const ex=L+(m.t-X0)*bw;tx.beginPath();tx.moveTo(ex,8);tx.lineTo(ex-5,0);tx.lineTo(ex+5,0);tx.fill()});
+}
+// フィルタ
+el("filters").addEventListener("click",e=>{
+  const t=e.target.closest(".f");if(!t)return;
+  if(t.id==="replay"){startSweep();return}
+  if(t.dataset.lane){state.lanes[t.dataset.lane]=!state.lanes[t.dataset.lane];t.classList.toggle("off")}
+  if(t.dataset.hl){state.hl=!state.hl;t.classList.toggle("off")}
+});
+el("hostsel").addEventListener("change",e=>setHost(e.target.value));
+// マーカーの近くにマウスが来たら説明を出す
+const tip=el("tip");
+cv.addEventListener("mousemove",e=>{
+  const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;
+  const c=candAt(mx,my);
+  const m=c?null:state.hl&&MARKS.find(k=>Math.abs(mx-px(k.t))<14);
+  cv.style.cursor=c?"pointer":"";
+  if(c){tip.style.display="block";tip.style.left=(mx+16)+"px";tip.style.top=(my+44)+"px";
+    tip.textContent=c.lane+"（独立クラス "+(c.corr==null?"?":c.corr)+"）\n"+c.host+" · pid "+c.pid+"\n"+c.image+(c.parent?"  ← "+c.parent:"")+"\n"+c.time.slice(11,19)+(c.id&&TYPES?"\nクリック: この候補の中身を見る":"")}
+  else if(m){tip.style.display="block";tip.style.left=(mx+16)+"px";tip.style.top=(my+44)+"px";tip.textContent=m.tip}
+  else tip.style.display="none";
+});
+cv.addEventListener("mouseleave",()=>tip.style.display="none");
+const candAt=(mx,my)=>REALC&&REALC.find(k=>shown(k)&&k.t>=X0&&k.t<=X1&&(!SW||k.t<=sweepPos(performance.now()))&&Math.hypot(mx-px(k.t),my-candY(k))<9);
+// ---- 候補パネル: 点をクリック → GET /candidate（なぜこの lane か）。「動きを追う」で timeline_kinds へ
+const FLOOR_JA={
+  "floor: >=2 independent classes":"独立した異常が 2 クラス以上 → 下限で escalate_now（JEV でも下げられない）",
+  "floor: exactly 1 independent class (never suppress)":"独立した異常が 1 クラス → 下限で batch_review（抑制しない）",
+  "JEV not used (default)":"異常クラスが 0。JEV 未使用なので enrich_then_review",
+  "JEV lane (0 independent classes)":"異常クラスが 0。JEV が選んだ lane を採用",
+  "JEV error; enrich_then_review fallback (0 independent classes)":"異常クラスが 0。JEV がエラーのため enrich_then_review"};
+const STATUS_JA={"rows returned":"行あり","query returned nothing":"ゼロ件（良性の根拠にはならない）"};
+const SRC_JA={profile:"プロファイル（注入・実行・永続化）",network:"通信（周期的な外向き）",file:"ファイル書き込み",module:"モジュール読み込み",prevalence:"希少性（ホスト数・期間）",lineage:"親子関係",registry:"レジストリ（Run など）"};
+const PIVOT_JA={network:"通信を調べる",lineage:"親子関係を調べる",file:"ファイルを調べる",registry:"レジストリを調べる",module:"モジュールを調べる",prevalence:"他ホストでの出現を調べる",profile:"プロセスの挙動を調べる"};
+function cdiv(parent,cls,text){const d=document.createElement("div");if(cls)d.className=cls;if(text!=null)d.textContent=text;parent.appendChild(d);return d}
+function showCandidate(d,c){
+  const box=el("cand");box.textContent="";
+  const hd=cdiv(box,"hd");const ln=document.createElement("span");ln.className="lane "+(d.lane||"");ln.textContent=d.lane||"?";hd.appendChild(ln);
+  const t=document.createElement("b");t.textContent=d.seed.host+" · pid "+d.seed.pid;hd.appendChild(t);
+  cdiv(box,"",d.seed.image_name+(d.seed.parent?"  ←  "+d.seed.parent:"")+"  ·  "+d.seed.time.slice(11,19));
+  cdiv(box,"k","なぜこの lane か");
+  cdiv(box,"",d.lane_floor_reason?FLOOR_JA[d.lane_floor_reason]:"（理由の記録なし）");
+  const cl=cdiv(box,"");cl.appendChild(document.createTextNode("独立クラス "+(d.corroboration==null?"?":d.corroboration)+"： "));
+  if(!d.independent_classes.length)cl.appendChild(document.createTextNode("なし"));
+  for(const k of d.independent_classes){const s=document.createElement("span");s.className="tag un";s.textContent=k;cl.appendChild(s)}
+  cdiv(box,"k","根拠（ソースごと）");
+  const tb=document.createElement("table");
+  for(const s of d.sources){const tr=document.createElement("tr");
+    const a=document.createElement("td");a.textContent=(s.unusual?"● ":"○ ")+(SRC_JA[s.name]||s.name||"?");a.className=s.unusual?"un":"ok";
+    const b=document.createElement("td");b.textContent=s.status?STATUS_JA[s.status]:"?";
+    const n=document.createElement("td");n.textContent=s.status==="rows returned"?(s.count==null?"":s.count+" 件"):"";
+    tr.appendChild(a);tr.appendChild(b);tr.appendChild(n);tb.appendChild(tr)}
+  box.appendChild(tb);
+  cdiv(box,"k","JEV（外部モデル）");
+  cdiv(box,"",(d.jev_first_lane?"1 回目の lane: "+d.jev_first_lane:"呼んでいない／答えなし")+(d.jev_retest_agree==null?"":"（2 回の答えは "+(d.jev_retest_agree?"一致":"不一致")+"）"));
+  if(d.next_pivot)cdiv(box,"",("次に調べる: "+(PIVOT_JA[d.next_pivot]||d.next_pivot)));
+  const sg=Object.entries(d.signals||{});
+  if(sg.length){cdiv(box,"k","シグナル（新規性の入力）");const s=cdiv(box,"");for(const [k,v] of sg){const g=document.createElement("span");g.className="tag";g.textContent=k.slice(2)+"="+v;s.appendChild(g)}}
+  const row=cdiv(box,"");row.style.marginTop="10px";
+  const bt=document.createElement("button");bt.className="btn go";bt.textContent="動きを追う（kind 別の件数）";
+  bt.disabled=!d.object_id;bt.title=d.object_id?"":"object_id を引けません（plan.json に無い）";
+  bt.addEventListener("click",()=>{if(el("tlbtn").disabled)return;el("actor").value=d.object_id;guarded(()=>doType("timeline_kinds",{actor_id:d.object_id}))});
+  row.appendChild(bt);
+  const ch=el("chip-cand");ch.className="chip real";ch.textContent="実測";
+}
+async function openCandidate(c){
+  const ch=el("chip-cand");ch.className="chip fake";ch.textContent="読み込み中…";
+  try{
+    const r=await fetch(API+"/candidate?run_id="+encodeURIComponent(c.run_id)+"&id="+encodeURIComponent(c.id));
+    const j=await r.json();
+    if(!r.ok)throw new Error(ERRJA[j.error]?ERRJA[j.error](j.detail):j.error+(j.detail?": "+j.detail:""));
+    showCandidate(j,c);
+  }catch(e){
+    el("cand").textContent="";cdiv(el("cand"),"","候補を読めません: "+e.message).style.color="var(--pink)";
+    ch.className="chip fake";ch.textContent="失敗";
+  }
+}
+cv.addEventListener("click",e=>{                      // 候補の点 → 候補パネル
+  const r=cv.getBoundingClientRect(),c=candAt(e.clientX-r.left,e.clientY-r.top);
+  if(!c||!TYPES)return;
+  if(!c.id){setStatus("この候補は id を持っていません",true);return}
+  openCandidate(c);
+});
+
+// ---- 薄いサーバー（型の許可リスト）
+let TYPES=null;
+const setStatus=(t,err)=>{const s=el("status");s.textContent=t;s.className="status"+(err?" err":"")};
+async function runType(name,params){
+  const r=await fetch(API+"/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({type:name,params})});
+  const j=await r.json();
+  if(!r.ok)throw new Error(ERRJA[j.error]?ERRJA[j.error](j.detail):j.error+(j.detail?": "+j.detail:""));
+  return j;
+}
+// サーバーのエラーコード → 日本語の理由
+const ERRJA={
+  bad_param:d=>d==="actor_id"?"actor_id は 6〜80 文字の英数字と - _ だけです（空は不可）":d==="day"?"日付の形式が正しくありません":"入力値が許可された形ではありません（"+d+"）",
+  missing_param:d=>d==="actor_id"?"actor_id を入力してください":"必要な入力がありません（"+d+"）",
+  bad_params:()=>"入力の形が正しくありません",
+  unknown_type:()=>"許可されていない型です",
+  too_large:()=>"送った内容が大きすぎます",
+  origin:()=>"このページの場所（Origin）はサーバーに許可されていません",
+  upstream_http:d=>"Splunk 側が応答を拒否しました（"+d+"）",
+  upstream_unreachable:()=>"Splunk に届きません",
+  upstream_search:()=>"Splunk の検索が失敗しました",
+  internal:()=>"サーバー内部のエラーです（ログを確認してください）",
+};
+const HANDLERS={
+  host_hour:(j)=>applyHostHour(j.rows,"ライブ",j.truncated),
+  kinds:(j)=>applyKinds(j.rows,"ライブ（"+DAY+"）",j.truncated),
+  runkeys:(j)=>applyRunKeys(j.rows,"ライブ",j.truncated),
+  enc:(j)=>applyEnc(j.rows),
+  timeline:(j)=>{},
+  timeline_kinds:(j)=>{},
+  timeline_kind:(j)=>{},
+};
+async function doType(name,extra){
+  DAY=el("day").value;
+  const params=Object.assign({},extra||{});
+  if(TYPES&&TYPES[name]&&TYPES[name].params.some(p=>p.name==="day"))params.day=DAY;
+  setStatus(name+" を実行中…");
+  const j=await runType(name,params);
+  HANDLERS[name](j);
+  if(name==="host_hour"||name==="kinds"||name==="enc")el("range").textContent=DAY+" 09:00–16:00 (-04:00)";
+  showRows(name,j.rows);
+  if(TYPES&&TYPES[name])el("spl").textContent=TYPES[name].spl+"\n\n// earliest "+j.earliest+"  latest "+j.latest;
+  const sec=(+j.run_duration).toFixed(2);
+  setStatus(name+": "+j.rows.length+" 行 · scan "+Number(j.scan_count).toLocaleString()+" · "+sec+" 秒 · "+j.fetched_at.replace("T"," ").slice(0,19)+" UTC"
+    +(j.truncated?" · 途中で切れています":"")
+    +(j.rows.length?"":" · 該当なし（この日・この条件では 0 行）"));
+}
+const BUSY="#typebtns .btn,#tlbtn,#day";
+async function guarded(fn){
+  document.querySelectorAll(BUSY).forEach(b=>b.disabled=true);
+  try{await fn()}
+  catch(e){
+    setStatus("失敗: "+e.message,true);
+    for(const id of["chip-tl","chip-stats","chip-kinds","chip-run"])if(el(id).textContent==="更新中…")setChip(id,"更新できず（古い値）",true);
+  }
+  document.querySelectorAll(BUSY).forEach(b=>b.disabled=false);
+}
+// 日付を変えたら、前の日のマーカーとパネルを残さない: すべて「更新中」にして、全部取り直す
+function beginDay(){
+  DAY=el("day").value;
+  ENCM=[];RUNM=[];recompute();
+  for(const id of["chip-tl","chip-stats","chip-kinds","chip-run"])setChip(id,"更新中…",true);
+  loadLanes();                                  // lane は検索と別（ファイル読み）。並行で取る
+}
+const runAll=async()=>{beginDay();for(const n of["host_hour","kinds","runkeys","enc"])await doType(n)};
+el("typebtns").addEventListener("click",e=>{
+  const b=e.target.closest(".btn");if(!b||b.disabled)return;
+  const t=b.dataset.t;
+  guarded(()=>t==="*"?runAll():doType(t));
+});
+el("day").addEventListener("change",()=>guarded(runAll));
+el("tlbtn").addEventListener("click",()=>guarded(()=>doType("timeline",{actor_id:el("actor").value.trim()})));
+(async function connect(){
+  try{
+    const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),2500);
+    const r=await fetch(API+"/types",{signal:ctl.signal});clearTimeout(to);
+    const j=await r.json();TYPES=j.types;
+    document.querySelectorAll(BUSY).forEach(b=>b.disabled=false);
+    el("apistate").textContent="LIVE";setChip("chip-api","サーバー接続");
+    setStatus("型を選ぶと、サーバーが許可された検索だけを実行します。");
+    DAY=el("day").value;loadLanes();
+  }catch(e){
+    el("apidot").classList.add("off");
+  }
+})();
+fit();loadSnapshot();drawTL();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
