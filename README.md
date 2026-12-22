@@ -6,7 +6,7 @@ Splunk MCP の前に置く、薄いサーバーと、HTML 1 枚の画面です�
 - **サーバー（`server.py`）は、許可リストの型だけを実行します。** 画面は SPL を送れません。送るのは「型の名前 + パラメータ」だけで、SPL はサーバーが組み立てます。
 - **Splunk MCP の認証値は、サーバーが動くマシンにだけ置きます。** 画面にも、ログにも、応答にも出ません。
 
-記事: 「Splunk MCPでVibe Codingしようぜ」（Qiita Advent Calendar 2026）
+記事: [Splunk MCPでVibe Codingしようぜ](https://qiita.com/toshikawa/items/e049ad69b9e96f28f6c6)（Qiita Advent Calendar 2026）
 
 ```mermaid
 flowchart LR
