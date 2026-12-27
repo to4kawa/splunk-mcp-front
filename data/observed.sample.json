@@ -1,0 +1,37 @@
+{
+  "note": "Sample observations for the deck demo. In a real run a collector writes this from deps_observed searches. Deliberately includes one extra edge (dlp-01 -> archive-01) and leaves ad-auth-01 -> dir-01 unobserved.",
+  "edges": [
+    {
+      "source": "svc-apply-01",
+      "target": "ad-auth-01",
+      "count": 128,
+      "first_seen": "2026-12-20T00:00:00Z",
+      "last_seen": "2026-12-26T23:59:59Z",
+      "evidence": {"type": "deps_observed", "params": {"day": "2026-12-26"}, "rows": 128}
+    },
+    {
+      "source": "svc-apply-01",
+      "target": "log-01",
+      "count": 340,
+      "first_seen": "2026-12-20T00:00:00Z",
+      "last_seen": "2026-12-26T23:59:59Z",
+      "evidence": {"type": "deps_observed", "params": {"day": "2026-12-26"}, "rows": 340}
+    },
+    {
+      "source": "dlp-01",
+      "target": "log-01",
+      "count": 57,
+      "first_seen": "2026-12-20T00:00:00Z",
+      "last_seen": "2026-12-26T23:59:59Z",
+      "evidence": {"type": "deps_observed", "params": {"day": "2026-12-26"}, "rows": 57}
+    },
+    {
+      "source": "dlp-01",
+      "target": "archive-01",
+      "count": 12,
+      "first_seen": "2026-12-21T03:00:00Z",
+      "last_seen": "2026-12-26T22:15:00Z",
+      "evidence": {"type": "deps_observed", "params": {"day": "2026-12-26"}, "rows": 12}
+    }
+  ]
+}

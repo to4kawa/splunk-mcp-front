@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>依存マップ — 台帳 × 実測 (v0.1.0)</title>
+<!--
+  依存マップ v0.1.0: GET /drift を読み、台帳（宣言）と実測の依存を 2D canvas で描く。
+  - 辺: 一致（実線・シアン） / 台帳のみ=未観測（破線・ピンク） / 実測のみ=台帳外（破線・アンバー）
+  - ノード: 台帳に有る（通常/共有は紫） / 台帳に無い（アンバー破線）
+  - 辺またはノードをクリックすると、根拠（型・時間窓・件数）を右の DETAIL に出す。
+  - サーバーは GET /drift だけ。SPL も生ログも、ここには来ない。認証値はサーバーだけ。
+-->
+<style>
+  :root{
+    --bg:#070b14; --panel:#0c1220; --line:#18223a; --text:#cfd8ea; --dim:#7d8aa6;
+    --cyan:#22d3ee; --purple:#a855f7; --pink:#f472b6; --green:#34d399; --amber:#fbbf24;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:13px/1.4 "Segoe UI","Yu Gothic UI","Meiryo",system-ui,sans-serif}
+  .layout{display:grid;grid-template-columns:1fr 340px;grid-template-rows:56px 1fr;height:100vh;min-height:640px}
+  header{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:0 18px;border-bottom:1px solid var(--line);background:#080d19}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.08em}
+  .logo i{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--cyan),var(--purple))}
+  .logo small{display:block;font-weight:400;color:var(--dim);letter-spacing:.14em;font-size:10px}
+  .pill{display:flex;align-items:center;gap:8px;padding:5px 12px;border:1px solid var(--line);border-radius:8px;color:var(--dim);letter-spacing:.06em}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+  .dot.off{background:#6b7894;box-shadow:none}
+  .grow{flex:1}
+  main{padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
+  aside{border-left:1px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;background:#080d19}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .card h3{margin:0 0 10px;font-size:11px;letter-spacing:.14em;color:var(--dim);font-weight:600;display:flex;align-items:center;gap:8px}
+  .chip{font-size:10px;letter-spacing:.06em;padding:1px 7px;border-radius:9px;border:1px solid var(--line);color:var(--dim)}
+  .chip.real{color:#6ee7b7;border-color:#14532d;background:#06180f}
+  .chip.fake{color:#fbbf24;border-color:#5b4510;background:#1d1606}
+  .chip.ok{color:#6ee7b7;border-color:#14532d;background:#06180f}
+  .chip.miss{color:#f9a8d4;border-color:rgba(244,114,182,.5);background:rgba(244,114,182,.12)}
+  .chip.extra{color:#fcd34d;border-color:#5b4510;background:#1d1606}
+  a.btn{text-decoration:none;padding:6px 10px;border:1px solid #1f3a55;border-radius:7px;background:#0a1830;color:var(--text);font-size:12px}
+  a.btn:hover{border-color:var(--cyan)}
+  .stats{display:flex;gap:8px;flex-wrap:wrap}
+  .stat{padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--dim);font-size:11.5px}
+  .stat b{color:var(--text);margin-left:7px;font-size:13px}
+  .stat.ok b{color:#6ee7b7} .stat.miss b{color:#f9a8d4} .stat.extra b{color:#fcd34d}
+  .stream{position:relative;flex:1;min-height:340px}
+  .stream h2{margin:0;font-size:13px;letter-spacing:.12em;font-weight:600}
+  .stream h2 span{color:var(--dim);font-weight:400;letter-spacing:.04em}
+  canvas#map{position:absolute;left:0;right:0;top:34px;bottom:0;width:100%;height:calc(100% - 34px);display:block}
+  .empty{position:absolute;left:0;right:0;top:34px;bottom:0;display:flex;align-items:center;justify-content:center;color:var(--dim);text-align:center;padding:24px;line-height:1.7}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--dim);font-size:11.5px}
+  .legend i.ln{display:inline-block;width:24px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
+  .legend i.ok{border-color:var(--cyan)}
+  .legend i.miss{border-color:var(--pink);border-top-style:dashed}
+  .legend i.extra{border-color:var(--amber);border-top-style:dashed}
+  .legend i.nd{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;border:1px solid var(--cyan);vertical-align:middle}
+  .legend i.nd.shared{border-color:var(--purple);background:rgba(168,85,247,.35)}
+  .legend i.nd.off{border-color:var(--amber);border-style:dashed}
+  .kv div{display:flex;justify-content:space-between;gap:10px;padding:4px 0;color:var(--dim)}
+  .kv b{color:var(--text);text-align:right;word-break:break-all}
+  .list{display:flex;flex-direction:column;gap:4px;font-size:12px}
+  .item{text-align:left;border:1px solid var(--line);border-radius:6px;background:#0a1020;color:var(--text);padding:6px 8px;cursor:pointer;font:inherit;width:100%}
+  .item:hover,.item.on{border-color:var(--cyan)}
+  .item small{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
+  .detail{font-size:12px;line-height:1.55}
+  .drow{display:flex;gap:8px;padding:4px 0;border-bottom:1px dashed #16203a}
+  .drow:last-child{border-bottom:0}
+  .dk{color:var(--dim);min-width:78px;flex:0 0 auto}
+  .dv{word-break:break-all}
+  .mono{font-family:Consolas,ui-monospace,monospace;font-size:11px}
+  .dim{color:var(--dim)}
+  .btns{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="layout">
+  <header>
+    <div class="logo"><i></i><div>AI-SOC<small>DEPENDENCY MAP</small></div></div>
+    <div class="pill"><span class="dot off" id="apidot"></span><span id="apistate">読み込み中</span></div>
+    <div class="pill">台帳 × 実測 · 固定語彙のみ</div>
+    <div class="grow"></div>
+    <a class="btn" href="index.html">← 概要へ</a>
+  </header>
+
+  <main>
+    <div class="stats" id="stats"></div>
+    <section class="card stream">
+      <h2>DEPENDENCY MAP <span id="sub">宣言（台帳）と観測の突合</span></h2>
+      <canvas id="map" aria-label="依存関係グラフ"></canvas>
+      <div class="empty" id="empty">GET /drift を読み込み中…</div>
+    </section>
+    <div class="legend">
+      <span><i class="ln ok"></i>一致（宣言あり・観測あり）</span>
+      <span><i class="ln miss"></i>台帳のみ（未観測）</span>
+      <span><i class="ln extra"></i>実測のみ（台帳外）</span>
+      <span><i class="nd shared"></i>共有システム（shared_flag）</span>
+      <span><i class="nd off"></i>台帳に無いノード</span>
+      <span>辺の数字 = 観測件数</span>
+    </div>
+  </main>
+
+  <aside>
+    <section class="card">
+      <h3>SUMMARY <span class="chip" id="chip-src">未接続</span></h3>
+      <div id="summary" class="kv"></div>
+    </section>
+    <section class="card">
+      <h3>DRIFT <span class="chip" id="chip-drift">—</span></h3>
+      <div id="driftlist" class="list"><div class="dim">未観測・台帳外の辺がここに出ます。クリックで選択。</div></div>
+    </section>
+    <section class="card">
+      <h3>DETAIL <span class="chip" id="chip-sel">未選択</span></h3>
+      <div id="detail" class="detail"><div class="dim">辺またはノードをクリックすると、根拠（型・時間窓・件数）が出ます。</div></div>
+    </section>
+  </aside>
+</div>
+
+<script>
+"use strict";
+const API=(new URLSearchParams(location.search).get("api")||"http://127.0.0.1:8789").replace(/\/$/,"");
+const el=id=>document.getElementById(id);
+const cv=el("map"), cx=cv.getContext("2d");
+const C={verified:"#22d3ee",missing:"#f472b6",extra:"#fbbf24",text:"#cfd8ea",dim:"#7d8aa6",line:"#18223a",panel:"#0c1220",shared:"#a855f7"};
+const STATUS={verified:"一致",missing:"台帳のみ（未観測）",extra:"実測のみ（台帳外）"};
+const STATUS_CLASS={verified:"ok",missing:"miss",extra:"extra"};
+let DATA=null, POS={}, BOX={w:172,h:52}, VIEW={w:0,h:0}, SEL=null, NODEMAP={}, SEGS=[];
+
+function roundRectPath(x,y,w,h,r){
+  cx.beginPath();
+  cx.moveTo(x+r,y); cx.lineTo(x+w-r,y); cx.quadraticCurveTo(x+w,y,x+w,y+r);
+  cx.lineTo(x+w,y+h-r); cx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  cx.lineTo(x+r,y+h); cx.quadraticCurveTo(x,y+h,x,y+h-r);
+  cx.lineTo(x,y+r); cx.quadraticCurveTo(x,y,x+r,y); cx.closePath();
+}
+function fitText(s,maxW){
+  s=String(s==null?"":s);
+  if(cx.measureText(s).width<=maxW) return s;
+  let lo=0,hi=s.length;
+  while(lo<hi){const mid=Math.ceil((lo+hi)/2); if(cx.measureText(s.slice(0,mid)+"…").width<=maxW)lo=mid; else hi=mid-1;}
+  return s.slice(0,lo)+"…";
+}
+function computeLayout(w,h){
+  const ids=DATA.nodes.map(n=>n.system_id), layer={};
+  ids.forEach(id=>{layer[id]=0});
+  for(let k=0;k<ids.length;k++){
+    let changed=false;
+    for(const e of DATA.edges){
+      if(layer[e.source]===undefined||layer[e.target]===undefined)continue;
+      const v=Math.min(ids.length-1,layer[e.source]+1);
+      if(layer[e.target]<v){layer[e.target]=v;changed=true}
+    }
+    if(!changed)break;
+  }
+  const maxL=Math.max(0,...ids.map(id=>layer[id]));
+  const cols=Array.from({length:maxL+1},()=>[]);
+  ids.forEach(id=>cols[layer[id]].push(id));
+  const bod={w:Math.min(176,Math.max(122,(w-32)/Math.max(1,maxL+1)-26)),h:52};
+  BOX=bod;
+  const padX=bod.w/2+18, padTop=bod.h/2+16, padBottom=bod.h/2+16;
+  const pos={};
+  cols.forEach((col,li)=>{
+    const x=maxL===0?w/2:padX+(w-padX*2)*(li/maxL);
+    col.forEach((id,i)=>{
+      const y=padTop+(h-padTop-padBottom)*((i+1)/(col.length+1));
+      pos[id]={x,y};
+    });
+  });
+  POS=pos;
+}
+function fit(){
+  const r=cv.getBoundingClientRect();
+  const w=Math.max(320,Math.round(r.width)), h=Math.max(220,Math.round(r.height));
+  const d=window.devicePixelRatio||1;
+  VIEW={w,h};
+  cv.width=Math.round(w*d); cv.height=Math.round(h*d);
+  cx.setTransform(d,0,0,d,0,0);
+  if(DATA){computeLayout(w,h);draw()}
+}
+function clipToBox(cx0,cy0,tx,ty){
+  const dx=tx-cx0, dy=ty-cy0;
+  if(!dx&&!dy)return {x:cx0,y:cy0};
+  const sx=dx? (BOX.w/2)/Math.abs(dx):Infinity;
+  const sy=dy? (BOX.h/2)/Math.abs(dy):Infinity;
+  const s=Math.min(sx,sy);
+  return {x:cx0+dx*s,y:cy0+dy*s};
+}
+function drawArrow(x1,y1,x2,y2,color,dash,lw,glow){
+  const ang=Math.atan2(y2-y1,x2-x1), head=8;
+  const bx=x2-Math.cos(ang)*head, by=y2-Math.sin(ang)*head;
+  cx.save();
+  cx.strokeStyle=color; cx.fillStyle=color; cx.lineWidth=lw;
+  if(glow){cx.shadowColor=color;cx.shadowBlur=12}
+  if(dash)cx.setLineDash(dash);
+  cx.beginPath(); cx.moveTo(x1,y1); cx.lineTo(bx,by); cx.stroke();
+  cx.setLineDash([]);
+  cx.beginPath(); cx.moveTo(x2,y2);
+  cx.lineTo(x2-Math.cos(ang-0.45)*head,y2-Math.sin(ang-0.45)*head);
+  cx.lineTo(x2-Math.cos(ang+0.45)*head,y2-Math.sin(ang+0.45)*head);
+  cx.closePath(); cx.fill();
+  cx.restore();
+}
+function drawEdge(it,selected){
+  const e=it.e, col=C[e.status]||C.dim;
+  const dash=e.status==="missing"?[7,5]:(e.status==="extra"?[3,5]:null);
+  drawArrow(it.x1,it.y1,it.x2,it.y2,col,dash,selected?3.2:(e.status==="verified"?1.8:2.2),selected);
+  if(e.observed&&e.observed_count!=null){
+    const mx=(it.x1+it.x2)/2, my=(it.y1+it.y2)/2, label=String(e.observed_count);
+    cx.save();
+    cx.font="10px Consolas,ui-monospace,monospace";
+    const tw=cx.measureText(label).width;
+    cx.globalAlpha=.88; cx.fillStyle="#070b14"; roundRectPath(mx-tw/2-4,my-7,tw+8,14,4); cx.fill();
+    cx.globalAlpha=1; cx.fillStyle=col; cx.textBaseline="middle"; cx.fillText(label,mx-tw/2,my+0.5);
+    cx.restore();
+  }
+}
+function drawNode(n,x,y,selected){
+  const w=BOX.w,h=BOX.h,left=x-w/2,top=y-h/2;
+  cx.save();
+  roundRectPath(left,top,w,h,9);
+  cx.fillStyle=selected?"#111d36":C.panel; cx.fill();
+  let stroke="#2a4266", dash=null, lw=1.4;
+  if(!n.declared){stroke=C.extra;dash=[4,3]}
+  else if(n.shared_flag){stroke=C.shared;lw=1.8}
+  if(selected){stroke="#ffffff";lw=2;dash=null}
+  cx.strokeStyle=stroke; cx.lineWidth=lw; if(dash)cx.setLineDash(dash);
+  cx.stroke(); cx.setLineDash([]);
+  if(n.declared&&n.shared_flag){cx.fillStyle=C.shared;cx.beginPath();cx.arc(left+w-11,top+12,4,0,Math.PI*2);cx.fill()}
+  cx.textBaseline="middle";
+  cx.fillStyle=C.text; cx.font="600 12px 'Segoe UI',sans-serif";
+  cx.fillText(fitText(n.system_id,w-18),left+9,top+16);
+  cx.fillStyle=C.dim; cx.font="10.5px 'Segoe UI',sans-serif";
+  let sub;
+  if(!n.declared)sub="台帳に無い（実測のみ）";
+  else sub=(n.role||"")+(n.version?" · v"+n.version:"");
+  cx.fillText(fitText(sub,w-18),left+9,top+34);
+  cx.restore();
+}
+function draw(){
+  cx.clearRect(0,0,VIEW.w,VIEW.h);
+  if(!DATA)return;
+  SEGS=[];
+  for(const e of DATA.edges){
+    const a=POS[e.source], b=POS[e.target];
+    if(!a||!b)continue;
+    const s=clipToBox(a.x,a.y,b.x,b.y), t=clipToBox(b.x,b.y,a.x,a.y);
+    SEGS.push({e,x1:s.x,y1:s.y,x2:t.x,y2:t.y});
+  }
+  for(const it of SEGS){
+    const sel=SEL&&SEL.kind==="edge"&&SEL.e===it.e;
+    if(!sel)drawEdge(it,false);
+  }
+  for(const it of SEGS){
+    const sel=SEL&&SEL.kind==="edge"&&SEL.e===it.e;
+    if(sel)drawEdge(it,true);
+  }
+  for(const n of DATA.nodes){
+    const p=POS[n.system_id]; if(!p)continue;
+    drawNode(n,p.x,p.y,!!(SEL&&SEL.kind==="node"&&SEL.n===n));
+  }
+}
+function distToSeg(px,py,x1,y1,x2,y2){
+  const dx=x2-x1, dy=y2-y1, l2=dx*dx+dy*dy;
+  let t=l2?((px-x1)*dx+(py-y1)*dy)/l2:0;
+  t=Math.max(0,Math.min(1,t));
+  return Math.hypot(px-(x1+t*dx),py-(y1+t*dy));
+}
+function hitAt(mx,my){
+  if(!DATA)return null;
+  for(let i=DATA.nodes.length-1;i>=0;i--){
+    const n=DATA.nodes[i], p=POS[n.system_id];
+    if(p&&Math.abs(mx-p.x)<=BOX.w/2&&Math.abs(my-p.y)<=BOX.h/2)return {kind:"node",n};
+  }
+  let best=null,bd=9;
+  for(const it of SEGS){
+    const d=distToSeg(mx,my,it.x1,it.y1,it.x2,it.y2);
+    if(d<bd){bd=d;best=it}
+  }
+  return best?{kind:"edge",e:best.e}:null;
+}
+function add(tag,cls,text,parent){
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  if(text!=null)n.textContent=text;
+  if(parent)parent.appendChild(n);
+  return n;
+}
+function drow(parent,k,v,mono){
+  const r=add("div","drow",null,parent);
+  add("div","dk",k,r);
+  const d=add("div","dv"+(mono?" mono":""),null,r);
+  if(v instanceof Node)d.appendChild(v); else d.textContent=v==null?"—":String(v);
+  return d;
+}
+function chipSpan(status){
+  const s=add("span","chip "+(STATUS_CLASS[status]||""),STATUS[status]||status);
+  return s;
+}
+function setChip(id,text,cls){
+  const c=el(id); c.className="chip"+(cls?" "+cls:""); c.textContent=text;
+}
+function renderSummary(){
+  const s=DATA.summary;
+  const stats=el("stats"); stats.textContent="";
+  [["台帳システム",s.systems,""],["共有",s.shared_systems,""],["一致",s.verified,"ok"],
+   ["未観測",s.missing,"miss"],["台帳外",s.extra,"extra"]].forEach(([k,v,c])=>{
+    const d=add("div","stat"+(c?" "+c:""),null,stats);
+    add("span",null,k,d); add("b",null,String(v),d);
+  });
+  const kv=el("summary"); kv.textContent="";
+  [["台帳システム",s.systems],["共有システム",s.shared_systems],["台帳に無いノード",s.observed_only_systems],
+   ["宣言エッジ",s.declared_edges],["観測エッジ",s.observed_edges],["一致",s.verified],
+   ["未観測",s.missing],["台帳外",s.extra],["取得時刻",DATA.fetched_at]].forEach(([k,v])=>{
+    const r=add("div",null,null,kv); add("span",null,k,r); add("b",null,String(v),r);
+  });
+  const drift=s.missing+s.extra;
+  setChip("chip-drift",drift?drift+" 件":"なし",drift?"fake":"real");
+}
+function renderDriftList(){
+  const box=el("driftlist"); box.textContent="";
+  const rows=DATA.edges.filter(e=>e.status!=="verified");
+  if(!rows.length){add("div","dim","ドリフトなし（全宣言辺が観測で一致）",box);return}
+  for(const e of rows){
+    const b=add("button","item",null,box);
+    b.type="button";
+    b.appendChild(document.createTextNode(e.source+" → "+e.target));
+    add("small",null,STATUS[e.status]+(e.observed_count!=null?" · "+e.observed_count+" 件":""),b);
+    if(SEL&&SEL.kind==="edge"&&SEL.e===e)b.classList.add("on");
+    b.addEventListener("click",()=>select({kind:"edge",e}));
+  }
+}
+function renderDetail(){
+  const box=el("detail"); box.textContent="";
+  if(!SEL){
+    setChip("chip-sel","未選択","");
+    add("div","dim","辺またはノードをクリックすると、根拠（型・時間窓・件数）が出ます。",box);
+    return;
+  }
+  if(SEL.kind==="edge"){
+    const e=SEL.e;
+    setChip("chip-sel","EDGE", "");
+    add("div",null,e.source+" → "+e.target,box).style.fontWeight="600";
+    drow(box,"状態",chipSpan(e.status));
+    drow(box,"台帳",e.declared?"宣言あり":"宣言なし");
+    drow(box,"実測",e.observed?"観測あり":"観測なし");
+    drow(box,"観測件数",e.observed_count);
+    drow(box,"初回",e.first_seen);
+    drow(box,"最終",e.last_seen);
+    const ev=e.evidence;
+    if(ev){
+      drow(box,"根拠の型",ev.type,"1");
+      drow(box,"パラメータ",JSON.stringify(ev.params||{}),"1");
+      drow(box,"時間窓",(ev.earliest||"—")+" ～ "+(ev.latest||"—"),"1");
+      drow(box,"行数",ev.rows);
+    }else{
+      drow(box,"根拠","なし（根拠の型が許可リストに無いか、未記録）");
+    }
+  }else{
+    const n=SEL.n;
+    setChip("chip-sel","NODE","");
+    add("div",null,n.system_id,box).style.fontWeight="600";
+    drow(box,"台帳",n.declared?"宣言あり":"台帳に無い（実測のみ）");
+    drow(box,"役割",n.role);
+    drow(box,"バージョン",n.version);
+    drow(box,"config_hash",n.config_hash,"1");
+    drow(box,"共有",n.declared?(n.shared_flag?"はい（shared_flag）":"いいえ"):"—");
+    drow(box,"宣言の依存先",(n.dependencies&&n.dependencies.length)?n.dependencies.join(", "):"—");
+    drow(box,"宣言の依存元",n.declared_dependents+" システム");
+    drow(box,"観測の入",n.observed_in+" 辺");
+    drow(box,"観測の出",n.observed_out+" 辺");
+    const rel=DATA.edges.filter(e=>e.source===n.system_id||e.target===n.system_id);
+    if(rel.length){
+      const btns=add("div","btns",null,box);
+      for(const e of rel){
+        const b=add("button","item",null,btns); b.type="button";
+        b.appendChild(document.createTextNode(e.source+" → "+e.target));
+        add("small",null,STATUS[e.status],b);
+        b.addEventListener("click",()=>select({kind:"edge",e}));
+      }
+    }
+  }
+}
+function select(sel){
+  SEL=sel; draw(); renderDetail(); if(DATA)renderDriftList();
+}
+async function load(){
+  try{
+    const r=await fetch(API+"/drift");
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||("HTTP "+r.status));
+    DATA=j; NODEMAP={}; for(const n of DATA.nodes)NODEMAP[n.system_id]=n;
+    el("empty").style.display="none";
+    el("apidot").className="dot"; el("apistate").textContent="LIVE";
+    setChip("chip-src","取得済み","real");
+    el("sub").textContent="台帳（宣言）と実測の突合 · "+DATA.summary.systems+" systems";
+    SEL=null; renderSummary(); renderDriftList(); fit(); renderDetail();
+  }catch(e){
+    DATA=null; SEL=null;
+    el("apidot").className="dot off"; el("apistate").textContent="未接続";
+    setChip("chip-src","未接続","");
+    el("empty").style.display="flex";
+    el("empty").textContent="GET /drift を読めません（"+(e&&e.message?e.message:e)+"）。dev_stub.py を起動して ?api=http://127.0.0.1:8789 で開くと、サンプル台帳で動きます。";
+    cx.clearRect(0,0,VIEW.w,VIEW.h);
+  }
+}
+cv.addEventListener("mousemove",ev=>{
+  if(!DATA)return;
+  const r=cv.getBoundingClientRect();
+  cv.style.cursor=hitAt(ev.clientX-r.left,ev.clientY-r.top)?"pointer":"default";
+});
+cv.addEventListener("click",ev=>{
+  if(!DATA)return;
+  const r=cv.getBoundingClientRect();
+  select(hitAt(ev.clientX-r.left,ev.clientY-r.top));
+});
+window.addEventListener("resize",fit);
+load();
+</script>
+</body>
+</html>

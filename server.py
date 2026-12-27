@@ -7,7 +7,7 @@ GET  /types                                      -> the allow-list (names, param
 The browser never sends SPL. The SPL comes from TYPES below; params are checked by regex
 before they are put into it. The Splunk MCP credentials are read from the local Claude config
 on this machine (the VPS) and never leave this process: not in responses, not in the log.
-Python 3 standard library only.  VERSION 0.3.0 (GET /candidate?run_id=&id= explains one candidate's lane from routed.json;GET /lanes?day= reads the daily triage routed.json plus object_id from plan.json; timeline_kinds / timeline_kind; enc returns object_id/actor_id so a row can open a timeline; host_hour row_limit 1000: a benign day has 50 hosts x 6 h)
+Python 3 standard library only.  VERSION 0.4.0 (GET /drift compares the declared ledger with observed dependency edges; deps_observed returns host -> destination edges; GET /candidate?run_id=&id= explains one candidate's lane from routed.json;GET /lanes?day= reads the daily triage routed.json plus object_id from plan.json; timeline_kinds / timeline_kind; enc returns object_id/actor_id so a row can open a timeline; host_hour row_limit 1000: a benign day has 50 hosts x 6 h)
 """
 import argparse
 import datetime
@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 UA = "ai-soc-front/" + VERSION   # Cloudflare refuses the default Python User-Agent (error 1010)
 MAX_BODY = 4096
 MAX_ROWS = 200
@@ -84,6 +84,13 @@ TYPES = {
         "spl": ('index=optc_slim sourcetype=ecar_slim actor_id="{actor_id}" kind="{kind}" '
                 "| table timestamp host kind object action image cmd dest_ip dest_port reg_key_norm "
                 "| sort 0 timestamp"),
+    },
+    "deps_observed": {
+        "desc": "observed network edges per host and destination, with counts (evidence for /drift)",
+        "params": [("day", False, "2019-09-23")], "window": "day", "row_limit": 1000,
+        "spl": ('index=optc_slim kind=net_flow '
+                '| eval dest=coalesce(dest_ip,"-") '
+                "| stats count min(timestamp) as first max(timestamp) as last by host dest | sort - count"),
     },
 }
 
@@ -354,7 +361,164 @@ def candidate_detail(runs_dir, run_id, item_id):
             "signals": signals, "selected_by": selected_by}
 
 
-def make_handler(upstream, log_path, origins, runs_dir=None):
+SYSTEM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{2,40}$")
+VERSION_RE = re.compile(r"^[0-9A-Za-z._-]{1,24}$")
+CONFIG_HASH_RE = re.compile(r"^[0-9a-f]{6,64}$")
+ISO_TIME_RE = re.compile(r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]"
+                         r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-2][0-9]:[0-5][0-9])?$")
+MAX_SYSTEMS, MAX_DEPENDENCIES, MAX_OBSERVED_EDGES = 200, 100, 2000
+
+
+def _read_json_file(path, missing, bad):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        raise FrontError(missing, "file is not readable here")
+    except ValueError:
+        raise FrontError(bad, "file is not JSON")
+
+
+def _iso(v):
+    return v if isinstance(v, str) and len(v) <= 40 and ISO_TIME_RE.match(v) else None
+
+
+def _load_ledger(path):
+    """Declared configuration ledger. Operator-provided; every value that is returned is scrubbed here."""
+    doc = _read_json_file(path, "no_ledger", "bad_ledger")
+    systems = doc.get("systems") if isinstance(doc, dict) else None
+    if not isinstance(systems, list) or len(systems) > MAX_SYSTEMS:
+        raise FrontError("bad_ledger", "systems must be a list")
+    out, seen = [], set()
+    for s in systems:
+        if not isinstance(s, dict):
+            raise FrontError("bad_ledger", "system must be an object")
+        sid = s.get("system_id")
+        if not isinstance(sid, str) or not SYSTEM_ID_RE.match(sid) or sid in seen:
+            raise FrontError("bad_ledger", "bad or duplicate system_id")
+        seen.add(sid)
+        deps = []
+        for d in s.get("dependencies") if isinstance(s.get("dependencies"), list) else []:
+            if isinstance(d, str) and SYSTEM_ID_RE.match(d) and d not in deps:
+                deps.append(d)
+                if len(deps) >= MAX_DEPENDENCIES:
+                    break
+        version = s.get("version")
+        config_hash = s.get("config_hash")
+        out.append({"system_id": sid, "role": _text(s.get("role"), 80),
+                    "version": version if isinstance(version, str) and VERSION_RE.match(version) else None,
+                    "config_hash": config_hash if isinstance(config_hash, str) and CONFIG_HASH_RE.match(config_hash) else None,
+                    "dependencies": deps, "shared_flag": s.get("shared_flag") is True})
+    return out
+
+
+def _safe_evidence(ev):
+    """An observation is evidence only if it names an allow-listed type and params that pass build()."""
+    if not isinstance(ev, dict):
+        return None
+    t, p = ev.get("type"), ev.get("params")
+    if not isinstance(t, str) or t not in TYPES or not isinstance(p, dict):
+        return None
+    allowed = {x[0] for x in TYPES[t]["params"]}
+    clean = {k: p[k] for k in p if k in allowed}
+    try:
+        _, earliest, latest = build(t, clean)
+    except FrontError:
+        return None
+    return {"type": t, "params": clean, "earliest": earliest, "latest": latest,
+            "rows": _int(ev.get("rows"))}
+
+
+def _load_observed(path):
+    """Observed dependency edges (e.g. written by a daily collector from deps_observed searches)."""
+    doc = _read_json_file(path, "no_observed", "bad_observed")
+    edges = doc.get("edges") if isinstance(doc, dict) else None
+    if not isinstance(edges, list) or len(edges) > MAX_OBSERVED_EDGES:
+        raise FrontError("bad_observed", "edges must be a list")
+    agg = {}
+    for e in edges:
+        if not isinstance(e, dict):
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if not (isinstance(src, str) and SYSTEM_ID_RE.match(src) and isinstance(dst, str) and SYSTEM_ID_RE.match(dst)):
+            continue
+        count = _int(e.get("count"))
+        count = 0 if count is None or count < 0 else min(count, 10 ** 12)
+        first, last = _iso(e.get("first_seen")), _iso(e.get("last_seen"))
+        ev = _safe_evidence(e.get("evidence"))
+        cur = agg.get((src, dst))
+        if cur is None:
+            agg[(src, dst)] = {"count": count, "first_seen": first, "last_seen": last, "evidence": ev}
+        else:
+            cur["count"] += count
+            if first and (not cur["first_seen"] or first < cur["first_seen"]):
+                cur["first_seen"] = first
+            if last and (not cur["last_seen"] or last > cur["last_seen"]):
+                cur["last_seen"] = last
+            if cur["evidence"] is None:
+                cur["evidence"] = ev
+    return agg
+
+
+def drift_report(ledger_path, observed_path):
+    """Compare the declared ledger with observed dependency edges. Fixed vocabulary only:
+    no SPL, no log text, no free text from the files."""
+    if not ledger_path:
+        raise FrontError("no_ledger", "ledger is not configured")
+    if not observed_path:
+        raise FrontError("no_observed", "observed edges are not configured")
+    systems = _load_ledger(ledger_path)
+    observed = _load_observed(observed_path)
+    by_id = {s["system_id"]: s for s in systems}
+    declared = []
+    for s in systems:
+        for d in s["dependencies"]:
+            if (s["system_id"], d) not in declared:
+                declared.append((s["system_id"], d))
+    declared_set = set(declared)
+    order = declared + [k for k in observed if k not in declared_set]
+    counts = {"verified": 0, "missing": 0, "extra": 0}
+    edges = []
+    for src, dst in order:
+        dec, obs = (src, dst) in declared_set, (src, dst) in observed
+        status = "verified" if dec and obs else ("missing" if dec else "extra")
+        counts[status] += 1
+        o = observed.get((src, dst)) or {}
+        edges.append({"source": src, "target": dst, "declared": dec, "observed": obs, "status": status,
+                      "observed_count": o.get("count") if obs else None,
+                      "first_seen": o.get("first_seen") if obs else None,
+                      "last_seen": o.get("last_seen") if obs else None,
+                      "evidence": o.get("evidence") if obs else None})
+    node_ids = [s["system_id"] for s in systems]
+    for src, dst in order:
+        for x in (src, dst):
+            if x not in node_ids:
+                node_ids.append(x)
+    observed_in, observed_out, declared_in = ({n: 0 for n in node_ids} for _ in range(3))
+    for src, dst in observed:
+        observed_out[src] += 1
+        observed_in[dst] += 1
+    for src, dst in declared:
+        declared_in[dst] += 1
+    nodes = []
+    for sid in node_ids:
+        s = by_id.get(sid)
+        nodes.append({"system_id": sid, "declared": s is not None,
+                      "role": s["role"] if s else None, "version": s["version"] if s else None,
+                      "config_hash": s["config_hash"] if s else None,
+                      "dependencies": s["dependencies"] if s else [],
+                      "shared_flag": s["shared_flag"] if s else None,
+                      "declared_dependents": declared_in[sid], "observed_in": observed_in[sid],
+                      "observed_out": observed_out[sid]})
+    return {"summary": {"systems": len(systems), "shared_systems": sum(1 for s in systems if s["shared_flag"]),
+                        "observed_only_systems": sum(1 for n in nodes if not n["declared"]),
+                        "declared_edges": len(declared), "observed_edges": len(observed),
+                        "verified": counts["verified"], "missing": counts["missing"], "extra": counts["extra"]},
+            "nodes": nodes, "edges": edges,
+            "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+
+
+def make_handler(upstream, log_path, origins, runs_dir=None, ledger_path=None, observed_path=None):
     runs_dir = runs_dir or os.path.expanduser("~/soc/runs")
 
     class H(BaseHTTPRequestHandler):
@@ -392,10 +556,17 @@ def make_handler(upstream, log_path, origins, runs_dir=None):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
-            if path not in ("/types", "/lanes", "/candidate"):
+            if path not in ("/types", "/lanes", "/candidate", "/drift"):
                 return self._send(404, {"error": "not_found"})
             if not self._origin_ok():
                 return self._send(403, {"error": "origin"})
+            if path == "/drift":
+                try:
+                    return self._send(200, drift_report(ledger_path, observed_path))
+                except FrontError as e:
+                    return self._send(400, {"error": e.kind, "detail": e.detail})
+                except Exception:
+                    return self._send(500, {"error": "internal", "detail": "unexpected error"})
             if path == "/candidate":
                 q = dict(p.partition("=")[::2] for p in query.split("&") if p)
                 try:
@@ -460,8 +631,10 @@ def make_handler(upstream, log_path, origins, runs_dir=None):
     return H
 
 
-def serve(upstream, host="127.0.0.1", port=8789, log_path="front-runs.jsonl", origins=DEFAULT_ORIGINS, runs_dir=None):
-    return ThreadingHTTPServer((host, port), make_handler(upstream, log_path, set(origins), runs_dir))
+def serve(upstream, host="127.0.0.1", port=8789, log_path="front-runs.jsonl", origins=DEFAULT_ORIGINS,
+          runs_dir=None, ledger_path=None, observed_path=None):
+    return ThreadingHTTPServer((host, port), make_handler(upstream, log_path, set(origins), runs_dir,
+                                                          ledger_path, observed_path))
 
 
 def main(argv=None):
@@ -471,8 +644,10 @@ def main(argv=None):
     ap.add_argument("--log", default="front-runs.jsonl")
     ap.add_argument("--origin", action="append", help="allowed browser origin (repeatable)")
     ap.add_argument("--runs-dir", default=None, help="daily triage runs (default ~/soc/runs); read-only, routed.json only")
+    ap.add_argument("--ledger", default=None, help="declared system ledger JSON (for GET /drift)")
+    ap.add_argument("--observed", default=None, help="observed dependency edges JSON (for GET /drift)")
     a = ap.parse_args(argv)
-    srv = serve(Upstream(), a.host, a.port, a.log, a.origin or DEFAULT_ORIGINS, a.runs_dir)
+    srv = serve(Upstream(), a.host, a.port, a.log, a.origin or DEFAULT_ORIGINS, a.runs_dir, a.ledger, a.observed)
     print("ai-soc-front %s on http://%s:%d (allow-listed types: %s)" % (VERSION, a.host, a.port, ", ".join(TYPES)),
           file=sys.stderr)
     try:

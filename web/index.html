@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI-SOC モック (v0.6.1)</title>
+<title>AI-SOC モック (v0.6.2)</title>
 <!--
-  AI-SOC フロントのモック v0.6.1（HOST の選択でホストを絞る: 点・候補数・ドーナツ・凡例がそのホストの分に）。v0.6.0: （候補パネル: 点をクリックすると、なぜその lane か（下限の理由・独立クラス・ソースごとの根拠・JEV の lane・次に調べる・シグナル）を GET /candidate で出す）。v0.5.2:時間軸の外の候補は点に出さず、件数と注記だけ）。v0.5.1:候補の点をクリックすると、そのプロセスの動き（kind 別の件数）へ。日次トリアージの無い日は、中央に「まだありません」。ナビの候補数・上のピルも実データに。v0.5.0:効果: リプレイの光の帯で候補が順に点く、緊急の候補の波紋、数字の数え上げ。2D canvas のみ、prefers-reduced-motion では出さない。v0.4.0:LANES・候補数・波の候補の点を、日次トリアージの結果（GET /lanes）につなぐ。つながらないときは MOCK のまま。v0.3.4:enc の行 → kind 別の件数 → kind を選んで時系列、の順に絞る。v0.3.3:enc の行をクリックすると、その object_id / actor_id で timeline を開く。v0.3.2:エラーを日本語で、秒数を丸め、0 行の説明、結果の表は横スクロール。v0.3.1:切れた結果は「一部のみ」と数字に + を付ける。日付を変えると全部取り直し、前の日の値を残さない）。
+  AI-SOC フロントのモック v0.6.2（ナビの「台帳」から依存マップ graph.html（台帳 × 実測の /drift）へ）。v0.6.1（HOST の選択でホストを絞る: 点・候補数・ドーナツ・凡例がそのホストの分に）。v0.6.0: （候補パネル: 点をクリックすると、なぜその lane か（下限の理由・独立クラス・ソースごとの根拠・JEV の lane・次に調べる・シグナル）を GET /candidate で出す）。v0.5.2:時間軸の外の候補は点に出さず、件数と注記だけ）。v0.5.1:候補の点をクリックすると、そのプロセスの動き（kind 別の件数）へ。日次トリアージの無い日は、中央に「まだありません」。ナビの候補数・上のピルも実データに。v0.5.0:効果: リプレイの光の帯で候補が順に点く、緊急の候補の波紋、数字の数え上げ。2D canvas のみ、prefers-reduced-motion では出さない。v0.4.0:LANES・候補数・波の候補の点を、日次トリアージの結果（GET /lanes）につなぐ。つながらないときは MOCK のまま。v0.3.4:enc の行 → kind 別の件数 → kind を選んで時系列、の順に絞る。v0.3.3:enc の行をクリックすると、その object_id / actor_id で timeline を開く。v0.3.2:エラーを日本語で、秒数を丸め、0 行の説明、結果の表は横スクロール。v0.3.1:切れた結果は「一部のみ」と数字に + を付ける。日付を変えると全部取り直し、前の日の値を残さない）。
   - 同じフォルダの snapshot.js があれば、最初の表示を実データで描く（無ければ見た目用の値）。
   - 右上の「型」ボタンは、薄いサーバー（server.py）に「型の名前 + パラメータ」を送る。SPL は送らない。
     サーバーが無ければボタンは使えず、スナップショット表示のまま。サーバーの場所は ?api=http://127.0.0.1:8789（既定）。
@@ -32,7 +32,8 @@
   .grow{flex:1}
   .mock{color:#fbbf24;border-color:#5b4510;background:#1d1606}
   nav{border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:4px;background:#080d19}
-  nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:var(--dim);letter-spacing:.06em;cursor:default}
+  nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:var(--dim);letter-spacing:.06em;cursor:default;text-decoration:none}
+  nav a[href]{cursor:pointer} nav a[href]:hover{color:var(--text)}
   nav a.on{background:#0e1730;color:var(--text);box-shadow:inset 3px 0 var(--cyan)}
   nav a b{margin-left:auto;background:#7a1f5c;color:#ffd7ef;border-radius:10px;padding:1px 8px;font-size:11px}
   nav .sp{flex:1}
@@ -102,7 +103,7 @@
   </header>
 
   <nav>
-    <a class="on">概要</a><a>検索</a><a>フィルタ</a><a>候補（レーン）<b id="navcand">12</b></a><a>台帳</a><a>基準</a><a>SPL の型</a>
+    <a class="on">概要</a><a>検索</a><a>フィルタ</a><a>候補（レーン）<b id="navcand">12</b></a><a href="graph.html" title="台帳と実測の依存マップ">台帳</a><a>基準</a><a>SPL の型</a>
     <span class="sp"></span><a>データ源</a><a>設定</a>
   </nav>
 

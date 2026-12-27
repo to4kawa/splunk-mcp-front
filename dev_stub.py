@@ -2,7 +2,8 @@
 """Same API as server.py, but answers from web/snapshot.js. No Splunk, no credentials.
 
 For UI work and demos without the VPS. A search is answered only if snapshot.js holds the very same SPL
-(the allow-list is still enforced by server.build); anything else returns zero rows.  VERSION 0.1.0
+(the allow-list is still enforced by server.build); anything else returns zero rows.
+GET /drift answers from data/ledger.sample.json and data/observed.sample.json.  VERSION 0.2.0
 """
 import json
 import sys
@@ -29,7 +30,10 @@ class SnapshotUpstream:
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8789
-    srv = server.serve(SnapshotUpstream(), "127.0.0.1", port, str(Path(__file__).with_name("front-stub-runs.jsonl")))
+    root = Path(__file__).resolve().parent
+    srv = server.serve(SnapshotUpstream(), "127.0.0.1", port, str(Path(__file__).with_name("front-stub-runs.jsonl")),
+                       ledger_path=str(root / "data" / "ledger.sample.json"),
+                       observed_path=str(root / "data" / "observed.sample.json"))
     print("ai-soc-front STUB on http://127.0.0.1:%d (answers from snapshot.js)" % port, file=sys.stderr)
     try:
         srv.serve_forever()

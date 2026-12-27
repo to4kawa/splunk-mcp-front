@@ -43,8 +43,8 @@ def post(port, body, origin=None, raw=None):
 
 
 class Served:
-    def __init__(self, upstream, log):
-        self.srv = front.serve(upstream, "127.0.0.1", 0, str(log), (ORIGIN,))
+    def __init__(self, upstream, log, **kw):
+        self.srv = front.serve(upstream, "127.0.0.1", 0, str(log), (ORIGIN,), **kw)
         self.port = self.srv.server_address[1]
         self.th = threading.Thread(target=self.srv.serve_forever, daemon=True)
 
@@ -171,6 +171,100 @@ class LanesTest(unittest.TestCase):
             srv.server_close()
 
 
+class DriftTest(unittest.TestCase):
+    """GET /drift: declared ledger vs observed edges, fixed vocabulary only."""
+    LEDGER = str(REPO / "data" / "ledger.sample.json")
+    OBSERVED = str(REPO / "data" / "observed.sample.json")
+
+    def test_sample_ledger_and_observed_report(self):
+        out = front.drift_report(self.LEDGER, self.OBSERVED)
+        self.assertEqual(out["summary"], {"systems": 5, "shared_systems": 3, "observed_only_systems": 1,
+                                          "declared_edges": 4, "observed_edges": 4,
+                                          "verified": 3, "missing": 1, "extra": 1})
+        by = {(e["source"], e["target"]): e for e in out["edges"]}
+        hit = by[("svc-apply-01", "ad-auth-01")]
+        self.assertEqual((hit["status"], hit["observed_count"]), ("verified", 128))
+        self.assertEqual((hit["evidence"]["type"], hit["evidence"]["params"]), ("deps_observed", {"day": "2026-12-26"}))
+        self.assertEqual((hit["evidence"]["earliest"], hit["evidence"]["latest"]),
+                         ("2026-12-26T00:00:00", "2026-12-27T00:00:00"))
+        self.assertEqual(by[("ad-auth-01", "dir-01")]["status"], "missing")
+        self.assertEqual(by[("dlp-01", "archive-01")]["status"], "extra")
+        nodes = {n["system_id"]: n for n in out["nodes"]}
+        self.assertFalse(nodes["archive-01"]["declared"])
+        self.assertTrue(nodes["ad-auth-01"]["shared_flag"])
+        self.assertEqual((nodes["log-01"]["observed_in"], nodes["log-01"]["declared_dependents"]), (2, 2))
+
+    def test_drift_drops_canary_and_invalid_input(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            ledger, observed = t / "ledger.json", t / "observed.json"
+            ledger.write_text(json.dumps({"systems": [
+                {"system_id": "svc-a01", "role": "申請Web", "version": CANARY, "config_hash": CANARY,
+                 "dependencies": ["svc-b01", CANARY], "shared_flag": True}]}), encoding="utf-8")
+            observed.write_text(json.dumps({"edges": [
+                {"source": "svc-a01", "target": "svc-b01", "count": 5, "first_seen": CANARY,
+                 "last_seen": "2026-12-26T00:00:00Z",
+                 "evidence": {"type": "kinds", "params": {"day": "2026-12-26", "evil": CANARY}, "rows": 5}},
+                {"source": "svc-a01", "target": "svc-b01", "count": 7,
+                 "evidence": {"type": "nope", "params": {}, "rows": 99}},
+                {"source": "svc-a01", "target": "svc-b01", "count": 1,
+                 "evidence": {"type": "kinds", "params": {"day": "2019-02-31"}, "rows": 1}},
+                {"source": "svc-a01", "target": CANARY, "count": 1},
+                {"source": "svc-a01", "target": "svc-c01", "count": 1,
+                 "evidence": {"type": "kinds", "params": {"day": CANARY}}}]}), encoding="utf-8")
+            out = front.drift_report(str(ledger), str(observed))
+        self.assertNotIn(CANARY, json.dumps(out))
+        edges = {(e["source"], e["target"]): e for e in out["edges"]}
+        e = edges[("svc-a01", "svc-b01")]
+        self.assertEqual((e["status"], e["observed_count"]), ("verified", 13))    # 5 + 7 + 1 aggregated
+        self.assertEqual((e["evidence"]["type"], e["evidence"]["params"]), ("kinds", {"day": "2026-12-26"}))
+        self.assertIsNone(e["first_seen"])
+        self.assertEqual(edges[("svc-a01", "svc-c01")]["status"], "extra")
+        self.assertIsNone(edges[("svc-a01", "svc-c01")]["evidence"])
+        nodes = {n["system_id"]: n for n in out["nodes"]}
+        self.assertEqual(nodes["svc-a01"]["role"], "申請Web")
+        self.assertIsNone(nodes["svc-a01"]["version"])
+        self.assertIsNone(nodes["svc-a01"]["config_hash"])
+
+    def test_bad_ledger_and_observed_files_raise_front_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            for i, doc in enumerate(({"systems": [{"system_id": "BAD"}]},
+                                     {"systems": [{"system_id": "svc-a01"}, {"system_id": "svc-a01"}]},
+                                     {"systems": "x"}, [])):
+                p = t / ("l%d.json" % i)
+                p.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaises(front.FrontError, msg=doc):
+                    front.drift_report(str(p), self.OBSERVED)
+            p = t / "o.json"
+            p.write_text(json.dumps({"edges": "x"}), encoding="utf-8")
+            with self.assertRaises(front.FrontError):
+                front.drift_report(self.LEDGER, str(p))
+            for a, b, kind in ((None, self.OBSERVED, "no_ledger"), (self.LEDGER, None, "no_observed"),
+                               (str(t / "missing.json"), self.OBSERVED, "no_ledger"),
+                               (self.LEDGER, str(t / "missing.json"), "no_observed")):
+                with self.assertRaises(front.FrontError) as c:
+                    front.drift_report(a, b)
+                self.assertEqual(c.exception.kind, kind)
+
+    def test_http_get_drift_and_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "log.jsonl"
+            with Served(Stub(), log, ledger_path=self.LEDGER, observed_path=self.OBSERVED) as s:
+                url = "http://127.0.0.1:%d/drift" % s.port
+                r = urllib.request.urlopen(urllib.request.Request(url, headers={"Origin": ORIGIN}), timeout=10)
+                self.assertEqual(r.headers["Access-Control-Allow-Origin"], ORIGIN)
+                self.assertEqual(json.loads(r.read().decode())["summary"]["verified"], 3)
+                with self.assertRaises(urllib.error.HTTPError) as c:
+                    urllib.request.urlopen(urllib.request.Request(url, headers={"Origin": "http://evil.example"}), timeout=10)
+                self.assertEqual(c.exception.code, 403)
+            with Served(Stub(), log) as s:
+                with self.assertRaises(urllib.error.HTTPError) as c:
+                    urllib.request.urlopen("http://127.0.0.1:%d/drift" % s.port, timeout=10)
+                self.assertEqual(c.exception.code, 400)
+                self.assertEqual(json.loads(c.exception.read().decode())["error"], "no_ledger")
+
+
 class BuildTest(unittest.TestCase):
     def test_f1_rejects_before_any_search(self):
         bad = [("nope", {}), (None, {}), ("timeline", {}), ("timeline", {"actor_id": 'x" | delete'}),
@@ -215,6 +309,14 @@ class BuildTest(unittest.TestCase):
             spl, e, l = front.build("timeline_kind", {"actor_id": aid, "kind": k})
             self.assertIn('kind="%s"' % k, spl)
             self.assertNotIn("{", spl)
+
+    def test_deps_observed_is_allow_listed_and_windowed(self):
+        spl, e, l = front.build("deps_observed", {"day": "2026-12-26"})
+        self.assertIn("kind=net_flow", spl)
+        self.assertNotIn("{", spl)
+        self.assertEqual((e, l), ("2026-12-26T00:00:00", "2026-12-27T00:00:00"))
+        with self.assertRaises(front.FrontError):
+            front.build("deps_observed", {"day": "2026-12-26 | delete"})
 
     def test_f2_spl_equals_the_searches_behind_snapshot_js(self):
         text = (REPO / "web" / "snapshot.js").read_text(encoding="utf-8")

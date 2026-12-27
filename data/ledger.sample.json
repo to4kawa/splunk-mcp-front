@@ -1,0 +1,45 @@
+{
+  "note": "Deck slide 5 sample (架空データ). dir-01 and log-01 are filled in so every dependency points at a node.",
+  "systems": [
+    {
+      "system_id": "svc-apply-01",
+      "role": "申請Web",
+      "version": "2.4.1",
+      "config_hash": "a8f3c1",
+      "dependencies": ["ad-auth-01", "log-01"],
+      "shared_flag": false
+    },
+    {
+      "system_id": "ad-auth-01",
+      "role": "共通認証(AD)",
+      "version": "5.1.0",
+      "config_hash": "9b2e4d",
+      "dependencies": ["dir-01"],
+      "shared_flag": true
+    },
+    {
+      "system_id": "dlp-01",
+      "role": "データ保護",
+      "version": "3.2.8",
+      "config_hash": "4c7a1f",
+      "dependencies": ["log-01"],
+      "shared_flag": true
+    },
+    {
+      "system_id": "dir-01",
+      "role": "ディレクトリ",
+      "version": "1.2.0",
+      "config_hash": "e1d2c3",
+      "dependencies": [],
+      "shared_flag": false
+    },
+    {
+      "system_id": "log-01",
+      "role": "ログ基盤",
+      "version": "3.0.0",
+      "config_hash": "f4e5d6",
+      "dependencies": [],
+      "shared_flag": true
+    }
+  ]
+}
